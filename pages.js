@@ -1526,8 +1526,8 @@ const Pages = {
           <h3>🔒 Finalizar jornada</h3>
           <p class="ux-help ux-help-prominent">Hazlo solo cuando termine realmente la atención del bar. No necesitas cerrar a medianoche.</p>
           <label class="form-label">Efectivo real contado al cierre</label>
-          <input id="cash-real" class="form-control" type="number" min="0" step="0.01" value="${Math.max(0,stats.expected).toFixed(2)}">
-          <p class="ux-help">El sistema comparará lo contado contra el monto inicial + ventas en efectivo + ingresos − retiros − gastos pagados en efectivo.</p>
+          <input id="cash-real" class="form-control" type="number" min="0" step="0.01" placeholder="0.00" inputmode="decimal" required>
+          <p class="ux-help">Ingresa el efectivo que realmente contaste (puede ser cero). El sistema verificará los saldos con Firebase antes del cierre.</p>
           <button id="btn-close-cash" class="btn btn-danger btn-full" onclick="Pages.closeCash()">Finalizar jornada y cerrar caja</button>
         </div>
         <div class="card ux-cash-action">
@@ -1563,15 +1563,68 @@ const Pages = {
     },{title:'Abrir jornada',confirmText:'Abrir jornada',danger:false,key:'open-cash'});
   },
 
+  _operationStatus(message,kind='info',busy=false){
+    const el=document.getElementById('operation-status');if(!el)return;
+    el.className='operation-status is-'+kind;
+    const icon=document.createElement('span');icon.className=busy?'operation-spinner':'operation-symbol';icon.setAttribute('aria-hidden','true');
+    if(!busy)icon.textContent=kind==='success'?'✓':kind==='error'?'!':'•';
+    const text=document.createElement('span');text.textContent=message;
+    el.replaceChildren(icon,text);
+  },
+
+  _operationProgress(done,total,detail=''){
+    const block=document.getElementById('operation-progress');if(!block)return;
+    block.hidden=false;
+    const bar=block.querySelector('progress');bar.max=total;bar.value=done;
+    block.querySelector('.operation-progress-label').textContent=detail;
+  },
+
+  _operationBusy(busy){
+    Modal.busy=busy;
+    const dialog=document.getElementById('modal');if(!dialog)return;
+    dialog.setAttribute('aria-busy',String(busy));
+    dialog.querySelectorAll('button,input').forEach(el=>{el.disabled=busy;});
+  },
+
   closeCash(){
-    const v=Number(document.getElementById('cash-real')?.value);
-    if(!Number.isFinite(v)||v<0)return Toast.show('Ingresa un efectivo real válido','error');
-    confirmAction(`Finalizar la jornada declarando ${Utils.formatMoney(v)} de efectivo contado. Se incluirá toda la actividad desde la apertura, incluso si pasó al día siguiente.`,async()=>{
-      const r=await Store.closeCash(v);
-      Toast.show(r.ok?`Jornada finalizada. Diferencia de efectivo: ${Utils.formatMoney(r.diferencia)}`:r.error,r.ok?'success':'error');
-      if(r.ok){Modal.close();Router.go('jornadas')}
-      return r;
-    },{title:'Finalizar jornada y cerrar caja',confirmText:'Finalizar jornada',danger:true,key:'close-cash'});
+    const input=document.getElementById('cash-real'),raw=input?.value?.trim()||'',v=Number(raw);
+    if(!raw||!Number.isFinite(v)||v<0||v>1e9||Math.abs(v*100-Math.round(v*100))>0.00001){input?.focus();return Toast.show('Ingresa el monto real contado, con hasta dos decimales. Si no hay efectivo, escribe 0.','error',5000);}
+    const j=Store.getOpenJourney();
+    if(!j)return Toast.show('No tienes una jornada abierta. Actualiza la página.','error');
+    Modal.open(`
+      <div class="modal-header"><h2>Finalizar jornada</h2><button class="btn-icon" onclick="Modal.close()" aria-label="Cerrar">✕</button></div>
+      <div class="modal-body">
+        <div class="operation-summary"><span>Jornada ${Utils.escapeHtml(j.numero||Store.journeyNumber(j.id))}</span><small>Efectivo contado</small><strong>${Utils.formatMoney(v)}</strong></div>
+        <p class="ux-help">Se verificarán todas las operaciones de la jornada, incluso después de medianoche. No se borrará ninguna venta.</p>
+        <div id="operation-status" class="operation-status is-info" role="status" aria-live="polite">Confirma cuando hayas terminado de atender.</div>
+        <div id="operation-progress" class="operation-progress" hidden><progress max="3" value="0" aria-label="Avance del cierre"></progress><span class="operation-progress-label"></span></div>
+      </div>
+      <div class="modal-footer operation-footer"><button class="btn btn-secondary" onclick="Modal.close()">Volver</button><button id="close-journey-confirm" class="btn btn-primary">Confirmar cierre</button></div>
+    `,{staticBackdrop:true});
+    document.getElementById('close-journey-confirm').onclick=async()=>{
+      if(Modal.busy)return;
+      this._operationBusy(true);
+      this._operationStatus('Iniciando el cierre…','info',true);
+      try{
+        const r=await Store.closeCash(v,p=>{
+          this._operationStatus(p.message,'info',true);
+          this._operationProgress(p.step-1,p.total,`Paso ${p.step} de ${p.total}`);
+        },j.id);
+        this._operationBusy(false);
+        if(!r.ok){this._operationStatus(r.error+' Si el problema persiste, revisa la conexión o las reglas V49.','error');return;}
+        Modal.open(`
+          <div class="modal-header"><h2>✓ Jornada finalizada</h2><button class="btn-icon" onclick="Modal.close();Router.go('jornadas')" aria-label="Cerrar">✕</button></div>
+          <div class="modal-body">
+            <div class="operation-status is-success" role="status">Cierre guardado correctamente en Firebase.</div>
+            <div class="operation-summary"><span>${Utils.escapeHtml(r.numero)}</span><small>Ventas netas</small><strong>${Utils.formatMoney(r.totalVentasDia)}</strong></div>
+            <div class="detail-row"><span>Efectivo esperado</span><strong>${Utils.formatMoney(r.esperado)}</strong></div>
+            <div class="detail-row"><span>Efectivo contado</span><strong>${Utils.formatMoney(r.real)}</strong></div>
+            <div class="detail-row"><span>Diferencia de caja</span><strong>${Utils.formatMoney(r.diferencia)}</strong></div>
+            <p class="ux-help">${Math.abs(r.diferencia)<0.005?'La caja cuadra correctamente.':r.diferencia>0?'Se registró un sobrante de efectivo.':'Se registró un faltante de efectivo.'} Puedes ver el cierre en Mis jornadas.</p>
+          </div><div class="modal-footer"><button class="btn btn-primary" onclick="Modal.close();Router.go('jornadas')">Ver jornadas</button></div>
+        `,{staticBackdrop:true});
+      }catch(e){this._operationBusy(false);this._operationStatus(e?.message||'No se pudo confirmar el cierre. Revisa la jornada antes de reintentar.','error');}
+    };
   },
 
   openCashMovementForm(tipo='Ingreso'){
@@ -1608,7 +1661,7 @@ const Pages = {
     const open=list.filter(j=>j.estado==='Abierta');
     const closed=list.filter(j=>j.estado==='Cerrada');
     const totalClosed=closed.reduce((a,j)=>a+Number(j.totalVentas||0),0);
-    return `<div class="page-header"><div><h1 class="page-title">🌙 ${Auth.isAdmin()?'Jornadas':'Mis jornadas'}</h1><p class="ux-page-sub">Consulta cada turno completo, aunque haya empezado un día y terminado al siguiente.</p></div><button class="btn btn-primary" onclick="Router.go('caja')">${open.some(j=>j.usuarioId===u.id)?'Ver jornada actual':'Abrir jornada'}</button></div>
+    return `<div class="page-header"><div><h1 class="page-title">🌙 ${Auth.isAdmin()?'Jornadas':'Mis jornadas'}</h1><p class="ux-page-sub">Consulta cada turno completo, aunque haya empezado un día y terminado al siguiente.</p></div><button class="btn btn-primary" onclick="Router.go('caja')">${open.some(j=>j.usuarioId===u.id)?'Revisar y finalizar mi jornada':'Abrir jornada'}</button></div>
       <div class="stat-cards" style="margin-bottom:1.25rem">
         <div class="stat-card"><div class="stat-label">🟢 Jornadas abiertas</div><div class="stat-value">${open.length}</div><div class="stat-sub">activas actualmente</div></div>
         <div class="stat-card"><div class="stat-label">✅ Jornadas cerradas</div><div class="stat-value">${closed.length}</div><div class="stat-sub">en el historial cargado</div></div>
@@ -1635,7 +1688,7 @@ const Pages = {
         <td data-label="Descuentos">${Utils.formatMoney(st.totalDiscounts)}</td>
         <td data-label="Gastos">${Utils.formatMoney(st.totalExpenses)}</td>
         <td data-label="Estado">${j.estado==='Abierta'?'<span class="badge badge-success">● Abierta</span>':'<span class="badge badge-neutral">Cerrada</span>'}</td>
-        <td data-label="Acciones"><button class="btn btn-sm btn-secondary" onclick="Pages.viewJornada('${j.id}')">👁️ Ver detalle</button></td>
+        <td data-label="Acciones"><button class="btn btn-sm btn-secondary" onclick="Pages.viewJornada('${j.id}')">👁️ Ver detalle</button> ${j.estado==='Abierta'&&j.usuarioId===Auth.currentUser()?.id?'<button class="btn btn-sm btn-primary" onclick="Router.go(&quot;caja&quot;)">Finalizar</button>':''}</td>
       </tr>`;
     }).join('');
   },
@@ -1906,7 +1959,7 @@ const Pages = {
         </div></div>
         <div class="col-12 col-lg-6"><div class="card p-3 h-100">
           <h5>⚡ Optimización Firebase</h5>
-          <div class="ux-opt-list"><span>✓ Productos en tiempo real</span><span>✓ Ventas solo del día en tiempo real</span><span>✓ Historiales bajo demanda</span><span>✓ Consultas históricas limitadas</span><span>✓ Caché persistente en el dispositivo</span><span>✓ Cierre de caja reutiliza datos ya cargados</span></div>
+          <div class="ux-opt-list"><span>✓ Productos en tiempo real</span><span>✓ Ventas solo del día en tiempo real</span><span>✓ Historiales bajo demanda</span><span>✓ Consultas históricas limitadas</span><span>✓ Caché persistente en el dispositivo</span><span>✓ Cierre de caja verifica datos del servidor</span></div>
           <p class="text-muted mt-3 mb-0">La app mantiene carga diferida, límites en historiales y persistencia local para trabajar de forma eficiente.</p>
         </div></div>
       </div>
@@ -1930,8 +1983,9 @@ const Pages = {
       </div>
       <div class="card reset-card mt-3">
         <div class="reset-card-main"><div class="reset-icon">♻️</div><div><h3>Reinicio del sistema</h3><p>Borra ventas, cajas, gastos, movimientos, productos, categorías, archivos eliminados, auditoría y perfiles de empleados. <strong>Conserva al administrador conectado</strong> para que no pierdas el acceso.</p></div></div>
-        <div class="reset-warning">⚠️ Esta acción es irreversible. Está pensada para dejar el proyecto limpio antes de entregarlo o comenzar una instalación nueva.</div>
-        <button class="btn btn-danger" onclick="Pages.openResetSystemModal()">Reiniciar y dejar sistema limpio</button>
+        <div class="reset-warning">⚠️ Esta acción es irreversible. Descarga antes una copia de seguridad y detén la atención del bar.</div>
+        ${Router.maintenanceInfo?.active&&String(Router.maintenanceInfo.backupId||'').startsWith('RESET-')?'<div class="operation-status is-error">Hay un reinicio pendiente. El sistema permanece en mantenimiento. Verifica tu contraseña para continuar.</div>':''}
+        <button class="btn btn-danger" onclick="Pages.openResetSystemModal()">${Router.maintenanceInfo?.active&&String(Router.maintenanceInfo.backupId||'').startsWith('RESET-')?'Continuar reinicio pendiente':'Reiniciar y dejar sistema limpio'}</button>
       </div>`;
   },
 
@@ -1959,42 +2013,103 @@ const Pages = {
     }, {title:'Activar tutorial de inicio',confirmText:'Activar tutorial',danger:false,key:'restart-setup'});
   },
 
-  openResetSystemModal() {
+  openResetSystemModal(previousError='') {
+    if(!Auth.isAdmin()||Modal.busy)return;
+    Store.cancelResetAuthorization();
     Modal.open(`
-      <div class="modal-header"><h2>♻️ Reiniciar sistema</h2><button class="btn-icon" onclick="Modal.close()">✕</button></div>
+      <div class="modal-header"><h2>Reiniciar sistema</h2><button class="btn-icon" onclick="Pages.cancelResetModal()" aria-label="Cerrar">✕</button></div>
       <div class="modal-body">
-        <div class="alert alert-danger"><strong>Se eliminarán los datos operativos del sistema.</strong><br>El administrador conectado será conservado.</div>
-        <label class="form-label">Contraseña actual del administrador</label>
-        <input id="reset-system-password" class="form-control" type="password" autocomplete="off" placeholder="Ingresa la contraseña" onkeydown="if(event.key==='Enter') Pages.validateResetPassword()">
-        <p class="ux-help mt-2">Se verificará directamente con Firebase Authentication antes de borrar los datos.</p>
+        <div class="operation-steps"><span class="active">1. Identidad</span><span>2. Confirmar</span><span>3. Limpieza</span></div>
+        <div class="operation-status is-warning">Se eliminarán los datos operativos. Se conservará tu acceso de administrador. Ten a mano tu respaldo ZIP.</div>
+        <label for="reset-system-password" class="form-label">Contraseña actual del administrador</label>
+        <div class="operation-password"><input id="reset-system-password" class="form-control" type="password" autocomplete="current-password" placeholder="Escribe tu contraseña" onkeydown="if(event.key==='Enter'){event.preventDefault();Pages.validateResetPassword()}"><button id="reset-show-password" class="btn btn-secondary" type="button" aria-label="Mostrar contraseña" onclick="Pages.toggleResetPassword()">Mostrar</button></div>
+        <div id="operation-status" class="operation-status is-info" role="status" aria-live="polite">Verifica tu identidad. Todavía no se iniciará ningún borrado.</div>
       </div>
-      <div class="modal-footer"><button class="btn btn-secondary" onclick="Modal.close()">Cancelar</button><button class="btn btn-danger" onclick="Pages.validateResetPassword()">Continuar</button></div>
+      <div class="modal-footer operation-footer"><button class="btn btn-secondary" onclick="Pages.cancelResetModal()">Cancelar</button><button class="btn btn-primary" onclick="Pages.validateResetPassword()">Verificar contraseña</button></div>
     `, {staticBackdrop:true});
+    if(previousError)this._operationStatus(previousError,'error');
     setTimeout(()=>document.getElementById('reset-system-password')?.focus(),50);
   },
 
-  validateResetPassword() {
-    const pass = document.getElementById('reset-system-password')?.value || '';
-    if (!pass) return Toast.show('Ingresa tu contraseña actual', 'error');
-    const adminPassword = pass;
-    confirmAction('¿Confirmas que deseas borrar todos los datos del negocio y volver al modo de configuración inicial? Esta acción NO se puede deshacer.', async()=>{
-      const res = await Store.resetSystem(adminPassword);
-      if (!res.ok) { Toast.show(res.error, 'error'); return res; }
-      SetupGuide.reset();
-      App.buildNav();
-      Modal.close();
-      const employeeCount = Number(res.employeeProfilesDeleted || 0);
-      Modal.open(`
-        <div class="modal-header"><h2>✅ Sistema reiniciado</h2><button class="btn-icon" onclick="Modal.close();Router.go('configuracion')">✕</button></div>
-        <div class="modal-body">
-          <p>El sistema quedó limpio y el tutorial de puesta en marcha volvió a activarse.</p>
-          <div class="alert alert-warning"><strong>Importante sobre Firebase Authentication:</strong><br>Se eliminaron ${employeeCount} perfil(es) de empleado de Firestore, pero una aplicación web no puede borrar de forma segura las cuentas de otros usuarios de Firebase Authentication. Si vas a reutilizar los mismos correos, elimínalos una vez desde <strong>Firebase Console → Authentication → Users</strong>.</div>
-          <p class="text-muted">El administrador con el que realizaste el reinicio se conserva para que puedas seguir ingresando.</p>
-        </div>
-        <div class="modal-footer"><button class="btn btn-primary" onclick="Modal.close();Router.go('configuracion')">Comenzar configuración</button></div>
-      `, {staticBackdrop:true});
-      return res;
-    }, {title:'Última confirmación',confirmText:'Sí, reiniciar todo',danger:true,key:'reset-system'});
+  cancelResetModal(){
+    if(Modal.busy)return;
+    Store.cancelResetAuthorization();
+    Modal.close();
+  },
+
+  toggleResetPassword(){
+    const input=document.getElementById('reset-system-password'),btn=document.getElementById('reset-show-password');
+    if(!input||!btn)return;
+    input.type=input.type==='password'?'text':'password';
+    btn.textContent=input.type==='password'?'Mostrar':'Ocultar';
+    btn.setAttribute('aria-label',btn.textContent+' contraseña');
+  },
+
+  async validateResetPassword() {
+    if(Modal.busy)return;
+    const input=document.getElementById('reset-system-password'),pass=input?.value||'';
+    if(!pass){this._operationStatus('Ingresa tu contraseña actual.','error');input?.focus();return;}
+    this._operationBusy(true);
+    this._operationStatus('Verificando contraseña con Firebase…','info',true);
+    let r;
+    try{r=await Store.verifyResetPassword(pass);}catch(e){r={ok:false,error:e?.message||'No se pudo verificar la contraseña.'};}
+    if(input)input.value='';
+    this._operationBusy(false);
+    if(!r.ok){this._operationStatus(r.error+' No se han borrado datos en este intento.','error');input?.focus();return;}
+    Modal.open(`
+      <div class="modal-header"><h2>Confirmar reinicio</h2><button class="btn-icon" onclick="Pages.cancelResetModal()" aria-label="Cerrar">✕</button></div>
+      <div class="modal-body">
+        <div class="operation-steps"><span class="done">✓ Identidad</span><span class="active">2. Confirmar</span><span>3. Limpieza</span></div>
+        <div class="operation-status is-success" role="status">✓ Contraseña correcta. Identidad verificada durante 5 minutos.</div>
+        <p>Esta acción eliminará las ventas, gastos, jornadas, inventario, categorías, auditoría y perfiles de otros usuarios. Tu cuenta de administrador se conservará.</p>
+        <p class="ux-help">Los demás dispositivos estarán en mantenimiento hasta completar la limpieza. No cierres esta pestaña.</p>
+        <label class="operation-consent"><input id="reset-confirm-check" type="checkbox" onchange="document.getElementById('reset-execute').disabled=!this.checked"><span>Entiendo que el borrado es irreversible y deseo continuar.</span></label>
+      </div>
+      <div class="modal-footer operation-footer"><button class="btn btn-secondary" onclick="Pages.cancelResetModal()">Cancelar</button><button class="btn btn-danger" id="reset-execute" disabled onclick="Pages.executeResetSystem()">Sí, reiniciar todo</button></div>
+    `,{staticBackdrop:true});
+  },
+
+  async executeResetSystem(){
+    if(Modal.busy||!document.getElementById('reset-confirm-check')?.checked)return;
+    Modal.open(`
+      <div class="modal-header"><h2>Limpiando sistema</h2></div>
+      <div class="modal-body">
+        <div class="operation-steps"><span class="done">✓ Identidad</span><span class="done">✓ Confirmado</span><span class="active">3. Limpieza</span></div>
+        <div id="operation-status" class="operation-status is-info" role="status" aria-live="polite">Preparando el reinicio…</div>
+        <div id="operation-progress" class="operation-progress"><progress max="15" value="0" aria-label="Colecciones completadas"></progress><span class="operation-progress-label">0 de 15 colecciones verificadas</span></div>
+        <div id="reset-live-details" class="operation-summary" aria-live="polite"><small>Documentos eliminados y confirmados</small><strong>0</strong><span>Iniciando…</span></div>
+        <p class="ux-help">La duración depende de la conexión y de la cantidad de registros. No cierres ni actualices la pestaña durante este proceso.</p>
+      </div>
+    `,{staticBackdrop:true});
+    this._operationBusy(true);
+    let r;
+    try{r=await Store.resetSystem(p=>{
+      this._operationStatus(p.message,'info',true);
+      this._operationProgress(p.completed,p.total,`${p.completed} de ${p.total} colecciones completadas · ${Math.floor(p.completed*100/p.total)}%`);
+      const details=document.getElementById('reset-live-details');
+      if(details){details.querySelector('strong').textContent=String(p.deleted);details.querySelector('span').textContent=p.current;}
+    });}catch(e){r={ok:false,error:e?.message||'No se pudo confirmar el reinicio.'};}
+    this._operationBusy(false);
+    if(!r.ok){
+      const warning=r.started?'El borrado puede ser parcial. El mantenimiento continuará hasta completar el reinicio.':'No se confirmó el inicio de la limpieza. Si había un reinicio pendiente, puede seguir activo.';
+      this._operationStatus('Reinicio no completado: '+r.error+' '+warning,'error');
+      const modal=document.getElementById('modal');modal.querySelector('h2').textContent='Reinicio interrumpido';
+      const footer=document.createElement('div');footer.className='modal-footer operation-footer';
+      const close=document.createElement('button');close.className='btn btn-secondary';close.textContent='Cerrar';close.onclick=()=>{Modal.close();Router.go('configuracion');};
+      const retry=document.createElement('button');retry.className='btn btn-primary';retry.textContent='Verificar y reintentar';retry.onclick=()=>this.openResetSystemModal();
+      footer.append(close,retry);modal.append(footer);return;
+    }
+    SetupGuide.reset();App.buildNav();
+    Modal.open(`
+      <div class="modal-header"><h2>✓ Sistema reiniciado</h2></div>
+      <div class="modal-body">
+        <div class="operation-status is-success" role="status">Limpieza completada y verificada con Firebase. Mantenimiento desactivado.</div>
+        <div class="operation-summary"><small>Documentos eliminados</small><strong>${Number(r.deleted||0)}</strong><span>15 colecciones verificadas</span></div>
+        <p>Tu perfil de administrador se mantuvo y el asistente de configuración está listo para empezar de nuevo.</p>
+        <div class="operation-status is-warning">Se borraron ${Number(r.employeeProfilesDeleted||0)} perfil(es) de otros usuarios de Firestore. Sus cuentas de Firebase Authentication no se eliminan desde esta app. Si deseas reutilizar sus correos, gestiona esas cuentas en Firebase Console → Authentication → Users.</div>
+      </div>
+      <div class="modal-footer"><button class="btn btn-primary btn-full" onclick="Modal.close();Router.go('configuracion')">Comenzar configuración</button></div>
+    `,{staticBackdrop:true});
   }
 
 };

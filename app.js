@@ -112,10 +112,10 @@ const Router = {
     }
     // En modo mantenimiento únicamente el administrador puede acceder a Configuración.
     if(typeof BackupManager!=='undefined' && BackupManager.isMaintenance){
-      let locked=true;try{locked=await BackupManager.isMaintenance();}catch(e){console.warn('Estado de mantenimiento no verificable',e);}
+      let locked=true;this.maintenanceInfo=null;try{this.maintenanceInfo=await BackupManager.maintenanceInfo();locked=this.maintenanceInfo?.active===true;}catch(e){console.warn('Estado de mantenimiento no verificable',e);}
       if(locked && !(Auth.isAdmin() && page==='configuracion')){
         this.current='mantenimiento';const main=document.getElementById('main-content');
-        main.innerHTML='<section class="alert alert-warning m-3"><h2>Restauración en curso</h2><p>El sistema está temporalmente inhabilitado. El administrador debe finalizar y verificar la restauración.</p></section>';
+        main.innerHTML='<section class="alert alert-warning m-3"><h2>Mantenimiento en curso o estado no verificado</h2><p>Las operaciones están temporalmente inhabilitadas hasta que el administrador complete el mantenimiento o se recupere la conexión.</p>'+(Auth.isAdmin()?'<button class="btn btn-primary" onclick="Router.go(&quot;configuracion&quot;)">Ir a Configuración</button>':'')+'</section>';
         document.getElementById('fab-cart')?.classList.add('hidden');return;
       }
     }

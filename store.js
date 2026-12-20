@@ -3,7 +3,7 @@ const Store = (() => {
   const state = { users:[], categories:[], products:[], sales:[], movements:[], expenses:[], cashSessions:[], jornadas:[], cashMovements:[], audits:[], currentUser:null, cart:[] };
   const refs = {};
   const mutationLocks = new Set();
-  async function guarded(key, fn){ if(mutationLocks.has(key)) return {ok:false,error:'Esta operación ya se está procesando'}; mutationLocks.add(key); try{return await fn();}finally{mutationLocks.delete(key);} }
+  async function guarded(key, fn){ if(resetRunning&&key!=='resetSystem')return{ok:false,error:'El reinicio está en curso'}; if(mutationLocks.has(key)) return {ok:false,error:'Esta operación ya se está procesando'}; mutationLocks.add(key); try{return await fn();}finally{mutationLocks.delete(key);} }
   const limaParts = () => {
     const parts = new Intl.DateTimeFormat('en-CA',{timeZone:'America/Lima',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).formatToParts(new Date());
     const x=Object.fromEntries(parts.map(p=>[p.type,p.value])); return {fecha:`${x.year}-${x.month}-${x.day}`,hora:`${x.hour}:${x.minute}:${x.second}`};
@@ -28,6 +28,7 @@ const Store = (() => {
   const loadedAt = {};
   // Evita consultas duplicadas cuando dos pantallas requieren el mismo rango.
   const pendingFetches = new Map();
+  let fetchGeneration=0, resetRunning=false;
   let coreLoadedFor = null;
   let liveBusinessDate = null;
   // v30: se retiró el monitor local anterior. trackUsage queda como no-op por compatibilidad interna.
@@ -57,10 +58,13 @@ const Store = (() => {
     if(!serverOnly && loadedAt[key] && now-loadedAt[key]<ttl) return {ok:true,cached:true};
     const pendingKey=key+(serverOnly?':server':'');
     if(pendingFetches.has(pendingKey))return pendingFetches.get(pendingKey);
+    const generation=fetchGeneration;
     const request=(async()=>{
       try{
         // El cierre exige datos confirmados por Firestore, no resultados de caché offline.
         const snap=await (serverOnly?source.get({source:'server'}):source.get());
+        if(generation!==fetchGeneration)return{ok:false,error:'La sesión cambió durante la consulta'};
+        if(serverOnly&&(snap.metadata?.hasPendingWrites||snap.metadata?.fromCache))throw Error('Hay cambios sin confirmar. Espera que Firebase sincronice y vuelve a intentar.');
         const docs=normalizeDocs(name,snap);trackUsage('reads',Math.max(1,snap.size),docs);
         if(replace)replaceState(name,docs);
         else if(predicate){state[name]=state[name].filter(x=>!predicate(x));mergeState(name,docs);}
@@ -138,10 +142,10 @@ const Store = (() => {
   async function ensureJourneyForOpenCash(cash){
     if(!cash?.id||cash.estado!=='Abierta')return null;
     const existing=state.jornadas.find(j=>j.id===cash.id);
-    if(existing)return existing;
+    if(existing&&!existing.legacy)return existing;
     try{
       const ref=db.collection('jornadas').doc(cash.id);
-      const snap=await ref.get(); trackUsage('reads',1);
+      const snap=await ref.get({source:'server'}); trackUsage('reads',1);
       if(snap.exists){
         const j={id:snap.id,...snap.data()}; mergeState('jornadas',[j]); return j;
       }
@@ -158,7 +162,7 @@ const Store = (() => {
         createdAt:firebase.firestore.FieldValue.serverTimestamp()
       };
       await ref.set(payload); trackUsage('writes',1);
-      const local={id:cash.id,...payload}; if(!state.jornadas.some(x=>x.id===cash.id))state.jornadas.push(local);
+      const local={id:cash.id,...payload}; mergeState('jornadas',[local]);
       return local;
     }catch(e){
       console.warn('No se pudo vincular la caja antigua a una jornada:',e);
@@ -176,7 +180,7 @@ const Store = (() => {
     await Promise.all(tasks);
     return{ok:true,changed:!!previous&&previous!==d,date:d};
   }
-  async function refreshDailyContext(){ return bindDailyListeners(false); }
+  async function refreshDailyContext(){ return resetRunning?{ok:true,changed:false}:bindDailyListeners(false); }
   async function loadData(){
     const u=state.currentUser; if(!u)return;
     const alreadyCore=coreLoadedFor===u.id && refs.productsLive && refs.openCash;
@@ -306,7 +310,11 @@ const Store = (() => {
     jornadaId=String(jornadaId||'').trim();if(!jornadaId)return{ok:false,error:'Jornada inválida'};
     const key='cashMovementsJourney:'+jornadaId;
     if(force)delete loadedAt[key];
-    return fetchInto('cashMovements',db.collection('cashMovements').where('jornadaId','==',jornadaId),{cacheKey:key,ttl:force?0:300000,serverOnly:force,predicate:x=>x.jornadaId===jornadaId||x.cajaId===jornadaId});
+    const u=state.currentUser;if(!u)return{ok:false,error:'Sesión no válida'};
+    let q=db.collection('cashMovements').where('jornadaId','==',jornadaId);
+    // Las reglas de Firestore exigen demostrar la propiedad de cada resultado.
+    if(u.role!=='admin')q=q.where('usuarioId','==',u.id);
+    return fetchInto('cashMovements',q,{cacheKey:key,ttl:force?0:300000,serverOnly:force,predicate:x=>(x.jornadaId===jornadaId||x.cajaId===jornadaId)&&(u.role==='admin'||x.usuarioId===u.id)});
   }
   async function loadJourneyDetail(jornadaId,{force=false}={}){
     jornadaId=String(jornadaId||'').trim();const u=state.currentUser;
@@ -334,7 +342,7 @@ const Store = (() => {
     if(page==='historial')await Promise.all([loadSalesHistory(),loadJourneyHistory(), state.currentUser.role==='admin'?loadUsers():Promise.resolve()]);
     if(page==='dashboard'||page==='inicio'){
       const open=getOpenCash(state.currentUser.id);
-      if(open)await Promise.all([loadSalesForCash(open.id),loadCashMovementsForJourney(open.id),state.currentUser.role==='admin'?loadExpensesForJourney(open.id):Promise.resolve({ok:true})]);
+      if(open)await Promise.all([loadSalesForCash(open.id),loadCashMovementsForJourney(open.id),loadExpensesForJourney(open.id)]);
     }
     if(page==='caja'){
       await Promise.all([loadCashHistory(),loadJourneyHistory()]);
@@ -342,14 +350,14 @@ const Store = (() => {
       const open=getOpenCash(state.currentUser.id);
       if(open){
         await ensureJourneyForOpenCash(open);
-        await Promise.all([loadSalesForCash(open.id),loadCashMovementsForJourney(open.id),state.currentUser.role==='admin'?loadExpensesForJourney(open.id):Promise.resolve({ok:true})]);
+        await Promise.all([loadSalesForCash(open.id),loadCashMovementsForJourney(open.id),loadExpensesForJourney(open.id)]);
       }
     }
     if(page==='jornadas'){
       await Promise.all([loadJourneyHistory(),loadCashHistory(), state.currentUser.role==='admin'?loadUsers():Promise.resolve()]);
       mergeLegacyCashAsJourneys();
       const open=getOpenCash(state.currentUser.id);
-      if(open)await Promise.all([loadSalesForCash(open.id),loadCashMovementsForJourney(open.id),state.currentUser.role==='admin'?Promise.all([loadExpensesForJourney(open.id),loadMovementsForJourney(open.id)]):Promise.resolve({ok:true})]);
+      if(open)await Promise.all([loadSalesForCash(open.id),loadCashMovementsForJourney(open.id),state.currentUser.role==='admin'?Promise.all([loadExpensesForJourney(open.id),loadMovementsForJourney(open.id)]):loadExpensesForJourney(open.id)]);
     }
     if(page==='gastos'||page==='movimientos')await loadJourneyHistory();
     if(page==='reportes')await Promise.all([loadSalesHistory(),loadExpensesHistory(),loadJourneyHistory()]);
@@ -362,10 +370,10 @@ const Store = (() => {
     profilePromise=(async()=>{const d=await db.collection('users').doc(uid).get();trackUsage('reads',1,d.exists?[{id:d.id,...d.data()}]:[]);return d.exists?normalizeUser({id:uid,...d.data()}):null;})();
     try{return await profilePromise;}finally{profilePromise=null;}
   }
-  function stop(){pendingFetches.clear();Object.values(refs).forEach(f=>f&&f()); Object.keys(refs).forEach(k=>delete refs[k]); Object.keys(loadedAt).forEach(k=>delete loadedAt[k]); coreLoadedFor=null; liveBusinessDate=null; validatedCashId=null;}
+  function stop(){fetchGeneration++;pendingFetches.clear();Object.values(refs).forEach(f=>f&&f()); Object.keys(refs).forEach(k=>delete refs[k]); Object.keys(loadedAt).forEach(k=>delete loadedAt[k]); coreLoadedFor=null; liveBusinessDate=null; validatedCashId=null;}
   async function load(){ return new Promise(resolve=>fbAuth.onAuthStateChanged(async u=>{ if(!u){state.currentUser=null;stop();resolve();return;} const profile=await loadProfile(u.uid); if(!profile){await fbAuth.signOut();resolve();return;} state.currentUser=profile; if(!isActive(state.currentUser)){await fbAuth.signOut();state.currentUser=null;resolve();return;} await loadData(); resolve(); })); }
   async function login(email,password){try{const c=await fbAuth.signInWithEmailAndPassword(email,password);const profile=await loadProfile(c.user.uid);if(!profile||!isActive(profile)){await fbAuth.signOut();return{ok:false,error:'Usuario inactivo o sin perfil'}}state.currentUser=profile;await loadData();return{ok:true,user:state.currentUser}}catch(e){return{ok:false,error:'Correo o contraseña incorrectos'}}}
-  async function logout(){stop();state.users=[];state.categories=[];state.products=[];state.sales=[];state.movements=[];state.expenses=[];state.cashSessions=[];state.jornadas=[];state.cashMovements=[];state.audits=[];state.cart=[];state.currentUser=null;await fbAuth.signOut()}
+  async function logout(){cancelResetAuthorization();stop();state.users=[];state.categories=[];state.products=[];state.sales=[];state.movements=[];state.expenses=[];state.cashSessions=[];state.jornadas=[];state.cashMovements=[];state.audits=[];state.cart=[];state.currentUser=null;await fbAuth.signOut()}
   async function audit(accion,detalle){if(!state.currentUser)return;const t=limaParts();await db.collection('audits').add({...t,accion,detalle,usuarioId:state.currentUser.id,usuarioNombre:`${state.currentUser.nombres||''} ${state.currentUser.apellidos||''}`.trim(),createdAt:firebase.firestore.FieldValue.serverTimestamp()});trackUsage('writes',1)}
   async function safeAudit(accion,detalle){
     try{await audit(accion,detalle);}
@@ -575,15 +583,18 @@ const Store = (() => {
   function removeFromCart(id){state.cart=state.cart.filter(x=>x.productoId!==id)} function clearCart(){state.cart=[]}
   function getCartTotal(){return state.cart.reduce((s,i)=>s+(getProduct(i.productoId)?.precioVenta||0)*i.cantidad,0)}
   let validatedCashId=null;
-  async function ensureCashLock(caja){
+  async function ensureCashLock(caja,{force=false}={}){
     const u=state.currentUser;
     if(!u||!caja?.id)return{ok:false,error:'Caja inválida'};
-    if(validatedCashId===caja.id)return{ok:true};
+    if(!force&&validatedCashId===caja.id)return{ok:true};
     const lockRef=db.collection('cashLocks').doc(u.id);
     try{
       await db.runTransaction(async tx=>{
         const lockSnap=await tx.get(lockRef);
-        if(lockSnap.exists && lockSnap.data().cajaId===caja.id)return;
+        if(lockSnap.exists && lockSnap.data().cajaId===caja.id){
+          if(lockSnap.data().estado!=='Abierta'||lockSnap.data().usuarioId!==u.id||lockSnap.data().jornadaId!==(caja.jornadaId||caja.id))throw Error('El bloqueo de caja está inconsistente. Solicita revisión al administrador.');
+          return;
+        }
         let otherCashSnap=null;
         if(lockSnap.exists && lockSnap.data().cajaId){
           otherCashSnap=await tx.get(db.collection('cashSessions').doc(lockSnap.data().cajaId));
@@ -945,14 +956,19 @@ const Store = (() => {
     }
   }
 
-  async function closeCash(real){
+  async function closeCash(real,onProgress=()=>{},expectedJourneyId=null){
     real=Number(real);
     if(!Number.isFinite(real)||real<0||real>1e9)return{ok:false,error:'Efectivo real inválido'};
     const u=state.currentUser,c=getOpenCash(u?.id);
     if(!c)return{ok:false,error:'No hay una jornada abierta'};
-    const jornada=getOpenJourney(u.id)||await ensureJourneyForOpenCash(c);
-    if(!jornada)return{ok:false,error:'No se pudo cargar la jornada activa'};
+    if(expectedJourneyId&&(c.jornadaId||c.id)!==expectedJourneyId)return{ok:false,error:'La jornada activa cambió. Vuelve a la pantalla de caja y verifica el cierre.'};
     try{
+      onProgress({step:1,total:3,message:'Verificando la jornada y su caja activa…'});
+      const jornada=await ensureJourneyForOpenCash(c);
+      if(!jornada||jornada.estado!=='Abierta'||jornada.usuarioId!==u.id||jornada.cajaId!==c.id)throw Error('No se pudo verificar la jornada activa');
+      const lock=await ensureCashLock(c,{force:true});
+      if(!lock.ok)throw Error(lock.error);
+      onProgress({step:2,total:3,message:'Consultando ventas, gastos e ingresos/retiros en Firebase…'});
       const [loadedSales,loadedExpenses,loadedCashMovements]=await Promise.all([
         loadSalesForCash(c.id,{force:true}),
         loadExpensesForJourney(jornada.id,{force:true}),
@@ -991,6 +1007,7 @@ const Store = (() => {
         empleadoIds:[...employeeMap.keys()],empleadoNombres:[...employeeMap.values()],
         closedAt:firebase.firestore.FieldValue.serverTimestamp()
       };
+      onProgress({step:3,total:3,message:'Guardando el cierre y comprobando el resultado…'});
       await db.runTransaction(async tx=>{
         const [snap,jSnap,lockSnap]=await Promise.all([tx.get(ref),tx.get(journeyRef),tx.get(lockRef)]);
         if(!snap.exists||snap.data().estado!=='Abierta')throw Error('La caja de esta jornada ya no está abierta');
@@ -1003,94 +1020,123 @@ const Store = (() => {
       const local=state.cashSessions.find(x=>x.id===c.id);if(local)Object.assign(local,closeSummary,{closedAt:new Date()});
       const localJ=state.jornadas.find(x=>x.id===jornada.id);if(localJ)Object.assign(localJ,journeySummary,{closedAt:new Date()});
       validatedCashId=null;
-      await safeAudit('CERRAR_JORNADA',`${jornada.numero||journeyNumber(jornada.id)} · Ventas S/${totalVentas.toFixed(2)} · Gastos S/${totalGastos.toFixed(2)} · Diferencia S/${dif.toFixed(2)}`);
-      return{ok:true,diferencia:dif,totalVentasDia:totalVentas,totalGastos,duracionMinutos,jornadaId:jornada.id};
-    }catch(e){return{ok:false,error:e.message||'No se pudo cerrar la jornada'}}
+      void safeAudit('CERRAR_JORNADA',`${jornada.numero||journeyNumber(jornada.id)} · Ventas S/${totalVentas.toFixed(2)} · Gastos S/${totalGastos.toFixed(2)} · Diferencia S/${dif.toFixed(2)}`);
+      return{ok:true,diferencia:dif,totalVentasDia:totalVentas,totalGastos,duracionMinutos,jornadaId:jornada.id,numero:jornada.numero||journeyNumber(jornada.id),esperado,real};
+    }catch(e){return{ok:false,error:e?.code==='permission-denied'?'Firebase no autorizó el cierre. Pide al administrador publicar las reglas V49.':(e.message||'No se pudo cerrar la jornada')}}
   }
 
 
-  // ===== REINICIO TOTAL DEL SISTEMA v32 =====
-  // Ya no existe una clave fija en el código. Antes de borrar se reautentica al
-  // administrador con su contraseña real de Firebase Authentication.
-
-  async function purgeCollection(name, preserveId = null) {
-    let deleted = 0;
-    // Batches de 400 para mantenernos por debajo del máximo de 500 operaciones de Firestore.
-    for (let round = 0; round < 1000; round++) {
-      const snap = await db.collection(name).limit(400).get();
-      if (snap.empty) break;
-      const targets = snap.docs.filter(d => !preserveId || d.id !== preserveId);
-      if (!targets.length) break;
-      const batch = db.batch();
-      targets.forEach(d => batch.delete(d.ref));
-      await batch.commit();
-      deleted += targets.length;
-      if (snap.size < 400) break;
-    }
-    return deleted;
-  }
-
-  async function resetSystem(password) {
-    const u = state.currentUser;
-    if (!u || u.role !== 'admin' || !isActive(u)) return {ok:false,error:'Solo el administrador puede reiniciar el sistema'};
-    const authUser=fbAuth.currentUser;
-    if(!authUser||authUser.uid!==u.id||!authUser.email)return{ok:false,error:'No se pudo validar la sesión del administrador'};
-    const pass=String(password||'');
-    if(!pass)return{ok:false,error:'Ingresa tu contraseña actual'};
+  // ===== V49: REINICIO VERIFICADO Y REANUDABLE =====
+  let resetAuthorization=null;
+  const RESET_COLLECTIONS=[
+    ['cashLocks','Bloqueos de caja'],['cashSessions','Sesiones de caja'],['jornadas','Jornadas'],
+    ['cashMovements','Ingresos y retiros'],['sales','Ventas'],['expenses','Gastos'],['movements','Movimientos de inventario'],
+    ['products','Productos'],['deletedProducts','Productos eliminados'],['categories','Categorías'],
+    ['deletedCategories','Categorías eliminadas'],['audits','Auditoría'],['deletedExpenses','Gastos eliminados'],
+    ['expenseRevisions','Revisiones de gastos'],['users','Perfiles de usuarios']
+  ];
+  function cancelResetAuthorization(){resetAuthorization=null;}
+  async function verifyResetPassword(password){
+    cancelResetAuthorization();
+    const u=state.currentUser, authUser=fbAuth.currentUser;
+    if(!requireAdminStore()||!authUser||authUser.uid!==u.id||!authUser.email)return{ok:false,error:'Inicia sesión con una cuenta de administrador activa.'};
+    if(!password)return{ok:false,error:'Ingresa tu contraseña actual.'};
     try{
-      const credential=firebase.auth.EmailAuthProvider.credential(authUser.email,pass);
-      await authUser.reauthenticateWithCredential(credential);
+      await authUser.reauthenticateWithCredential(firebase.auth.EmailAuthProvider.credential(authUser.email,password));
+      await authUser.getIdToken(true);
+      resetAuthorization={uid:u.id,expiresAt:Date.now()+5*60*1000};
+      return{ok:true};
     }catch(e){
-      return{ok:false,error:'La contraseña actual del administrador es incorrecta'};
-    }
-
-    const adminId = u.id;
-    const counts = {};
-    // Detener listeners evita que la interfaz se repinte doc por doc durante el borrado.
-    stop();
-    try {
-      const collections = [
-        'cashLocks','cashSessions','jornadas','cashMovements','sales','expenses','movements',
-        'products','deletedProducts','categories','deletedCategories','audits','deletedExpenses','expenseRevisions'
-      ];
-      for (const name of collections) counts[name] = await purgeCollection(name);
-      // Conservar únicamente el perfil del administrador conectado para no perder el acceso.
-      counts.users = await purgeCollection('users', adminId);
-
-      state.users = [u];
-      state.categories = [];
-      state.products = [];
-      state.sales = [];
-      state.movements = [];
-      state.expenses = [];
-      state.cashSessions = [];
-      state.jornadas = [];
-      state.cashMovements = [];
-      state.audits = [];
-      state.cart = [];
-      validatedCashId = null;
-      Object.keys(loadedAt).forEach(k => delete loadedAt[k]);
-      coreLoadedFor = null;
-
-      // Quitar restos del antiguo medidor local de v29, si existieran.
-      try {
-        for (let i = localStorage.length - 1; i >= 0; i--) {
-          const key = localStorage.key(i);
-          if (key && key.startsWith('px_firestore_usage_')) localStorage.removeItem(key);
-        }
-      } catch (_) {}
-
-      await loadData();
-      return {ok:true,counts,employeeProfilesDeleted:counts.users || 0};
-    } catch (e) {
-      console.error('Reinicio del sistema:', e);
-      // Intentar recuperar listeners aun si una colección falló a mitad del proceso.
-      try { coreLoadedFor = null; await loadData(); } catch (_) {}
-      return {ok:false,error:e?.code==='permission-denied'
-        ? 'Firestore rechazó el reinicio. Publica las reglas v31 antes de usar esta función.'
-        : (e.message || 'No se pudo reiniciar completamente el sistema')};
+      const code=String(e?.code||'');
+      if(['auth/wrong-password','auth/invalid-credential','auth/invalid-login-credentials','auth/user-mismatch'].includes(code))return{ok:false,error:'Contraseña incorrecta. Inténtalo nuevamente.'};
+      if(code==='auth/network-request-failed')return{ok:false,error:'No hay conexión con Firebase. No se verificó la contraseña. Comprueba Internet y vuelve a intentar.'};
+      if(code==='auth/too-many-requests')return{ok:false,error:'Demasiados intentos. Espera unos minutos y vuelve a intentar.'};
+      return{ok:false,error:'No fue posible verificar la contraseña ('+(code||'error de conexión')+'). Vuelve a iniciar sesión si persiste.'};
     }
   }
+  const resetMarkerRef=()=>db.collection('system').doc('restoreState');
+  function isResetMarker(d){return d?.active===true&&String(d.backupId||'').startsWith('RESET-');}
+  async function beginReset(adminId){
+    const ref=resetMarkerRef();
+    // Identificador nuevo al reanudar: las transacciones anteriores dejan de poder borrar.
+    const id='RESET-'+Date.now()+'-'+Math.random().toString(36).slice(2,10);
+    await db.runTransaction(async tx=>{
+      const snap=await tx.get(ref), d=snap.exists?snap.data():null;
+      if(d?.active&&(!isResetMarker(d)||d.ownerUid!==adminId))throw Error('Hay otro mantenimiento activo. Finalízalo antes de iniciar el reinicio.');
+      tx.set(ref,{active:true,backupId:id,ownerUid:adminId,updatedAt:firebase.firestore.FieldValue.serverTimestamp()});
+    });
+    return id;
+  }
+  async function purgeCollection(name,preserveId,id,adminId,onBatch){
+    let deleted=0;
+    while(true){
+      const snap=await db.collection(name).limit(200).get({source:'server'});
+      if(snap.metadata?.hasPendingWrites||snap.metadata?.fromCache)throw Error('Existen cambios pendientes de sincronización en '+name+'.');
+      const targets=snap.docs.filter(d=>d.id!==preserveId);
+      if(!targets.length)return deleted;
+      // Las transacciones fallan sin conexión; no se anuncia una escritura pendiente como exitosa.
+      await db.runTransaction(async tx=>{
+        const marker=await tx.get(resetMarkerRef());
+        if(!marker.exists||!isResetMarker(marker.data())||marker.data().backupId!==id||marker.data().ownerUid!==adminId)throw Error('Este proceso de reinicio fue sustituido o cancelado.');
+        targets.forEach(d=>tx.delete(d.ref));
+      });
+      deleted+=targets.length;
+      onBatch(deleted);
+      // Siempre volver a leer el servidor hasta comprobar que no queda ningún objetivo.
+    }
+  }
+  async function resetSystem(onProgress=()=>{}){
+    const u=state.currentUser, authUser=fbAuth.currentUser;
+    if(!requireAdminStore()||authUser?.uid!==u.id)return{ok:false,error:'Solo el administrador conectado puede reiniciar el sistema.'};
+    if(!resetAuthorization||resetAuthorization.uid!==u.id||Date.now()>resetAuthorization.expiresAt){cancelResetAuthorization();return{ok:false,error:'La autorización venció. Verifica nuevamente tu contraseña.'};}
+    cancelResetAuthorization();
+    const counts={},adminId=u.id,total=RESET_COLLECTIONS.length;
+    let id=null,started=false,verified=false,completed=0,deleted=0,current='Activar mantenimiento';
+    const notify=(message)=>onProgress({completed,total,deleted,current,message,counts:{...counts}});
+    try{
+      notify('Bloqueando operaciones de los demás usuarios…');
+      id=await beginReset(adminId);
+      started=true;resetRunning=true;stop();
+      for(const [name,label] of RESET_COLLECTIONS){
+        current=label;
+        notify('Consultando '+label.toLowerCase()+' en el servidor…');
+        counts[name]=await purgeCollection(name,name==='users'?adminId:null,id,adminId,n=>{
+          counts[name]=n;
+          deleted=Object.values(counts).reduce((a,b)=>a+b,0);
+          notify('Borrado confirmado: '+n+' documento(s) en '+label.toLowerCase()+'.');
+        });
+        deleted=Object.values(counts).reduce((a,b)=>a+b,0);
+        completed++;
+        notify(label+': limpieza completada.');
+      }
+      current='Verificación final';
+      notify('Verificando todas las colecciones y conservando al administrador…');
+      for(const [name,label] of RESET_COLLECTIONS){
+        const snap=await db.collection(name).limit(2).get({source:'server'});
+        if(snap.metadata?.hasPendingWrites||snap.metadata?.fromCache)throw Error('No se pudo comprobar el estado final de '+label+'.');
+        if(name==='users'?snap.size!==1||snap.docs[0].id!==adminId:!snap.empty)throw Error('Quedaron datos en '+label+'. Reanuda la limpieza.');
+      }
+      verified=true;
+      await db.runTransaction(async tx=>{
+        const ref=resetMarkerRef(),marker=await tx.get(ref);
+        if(!marker.exists||!isResetMarker(marker.data())||marker.data().backupId!==id||marker.data().ownerUid!==adminId)throw Error('El mantenimiento cambió en otra sesión.');
+        tx.set(ref,{active:false,backupId:id,ownerUid:adminId,updatedAt:firebase.firestore.FieldValue.serverTimestamp()});
+      });
+    }catch(e){
+      console.error('Reinicio del sistema:',e);
+      resetRunning=false;
+      return {ok:false,started,verified,counts,completed,total,deleted,current,error:(e?.code==='permission-denied'?'Firebase rechazó la operación. Publica las reglas V49 y verifica que tu usuario sea administrador.':e.message||'No se pudo completar la operación.')};
+    }
+    for(const key of ['categories','products','sales','movements','expenses','cashSessions','jornadas','cashMovements','audits','cart'])state[key]=[];
+    state.users=[u];
+    resetRunning=false;stop();
+    current='Listo';
+    notify('La base de datos operativa está limpia. Mantenimiento desactivado.');
+    // El borrado y la salida de mantenimiento ya fueron comprobados en el servidor.
+    // Fallar al recargar la interfaz no debe presentar el borrado como fallido.
+    loadData().catch(e=>console.warn('Recarga posterior al reinicio:',e));
+    return {ok:true,counts,deleted,employeeProfilesDeleted:counts.users||0};
+  }
 
-  return {state,load,login,logout,getCategory,getProduct,getUser,stockStatus,lowStockProducts,addUser:(...a)=>guarded('addUser',()=>addUser(...a)),updateUser:(...a)=>guarded('updateUser:'+a[0],()=>updateUser(...a)),sendPasswordReset:(...a)=>guarded('resetPassword:'+a[0],()=>sendPasswordReset(...a)),deleteUser:(...a)=>guarded('deleteUser:'+a[0],()=>deleteUser(...a)),addCategory:(...a)=>guarded('addCategory',()=>addCategory(...a)),updateCategory:(...a)=>guarded('updateCategory:'+a[0],()=>updateCategory(...a)),deleteCategory:(...a)=>guarded('deleteCategory:'+a[0],()=>deleteCategory(...a)),addProduct:(...a)=>guarded('addProduct',()=>addProduct(...a)),updateProduct:(...a)=>guarded('updateProduct:'+a[0],()=>updateProduct(...a)),deleteProduct:(...a)=>guarded('deleteProduct:'+a[0],()=>deleteProduct(...a)),addMovement:(...a)=>guarded('movement:'+a[0]?.productoId,()=>addMovement(...a)),addToCart,updateCartQty,removeFromCart,clearCart,getCartTotal,confirmSale:(...a)=>guarded('sale',()=>confirmSale(...a)),cancelSale:(...a)=>guarded('cancelSale:'+a[0],()=>cancelSale(...a)),addExpense:(...a)=>guarded('expense',()=>addExpense(...a)),today,salesToday,expensesToday,totalSales,totalExpenses,openCash:(...a)=>guarded('openCash',()=>openCash(...a)),closeCash:(...a)=>guarded('closeCash',()=>closeCash(...a)),preparePage,refreshDailyContext,loadSalesForDate,loadSalesForRange,loadSalesForCash,loadExpensesForRange,loadMovementsForRange,loadJourneyHistory,loadExpensesForJourney,loadMovementsForJourney,loadCashMovementsForJourney,loadJourneyDetail,daysAgo,getSalePayments,paymentTotals,salePaymentLabel,getOpenJourney,getOpenCash,journeyDurationMinutes,journeyNumber,addCashMovement:(...a)=>guarded('cashMovement',()=>addCashMovement(...a)),updateExpense:(...a)=>guarded('updateExpense:'+a[0],()=>updateExpense(...a)),deleteExpense:(...a)=>guarded('deleteExpense:'+a[0],()=>deleteExpense(...a)),resetSystem:(...a)=>guarded('resetSystem',()=>resetSystem(...a)),audit};
+  return {state,load,login,logout,getCategory,getProduct,getUser,stockStatus,lowStockProducts,addUser:(...a)=>guarded('addUser',()=>addUser(...a)),updateUser:(...a)=>guarded('updateUser:'+a[0],()=>updateUser(...a)),sendPasswordReset:(...a)=>guarded('resetPassword:'+a[0],()=>sendPasswordReset(...a)),deleteUser:(...a)=>guarded('deleteUser:'+a[0],()=>deleteUser(...a)),addCategory:(...a)=>guarded('addCategory',()=>addCategory(...a)),updateCategory:(...a)=>guarded('updateCategory:'+a[0],()=>updateCategory(...a)),deleteCategory:(...a)=>guarded('deleteCategory:'+a[0],()=>deleteCategory(...a)),addProduct:(...a)=>guarded('addProduct',()=>addProduct(...a)),updateProduct:(...a)=>guarded('updateProduct:'+a[0],()=>updateProduct(...a)),deleteProduct:(...a)=>guarded('deleteProduct:'+a[0],()=>deleteProduct(...a)),addMovement:(...a)=>guarded('movement:'+a[0]?.productoId,()=>addMovement(...a)),addToCart,updateCartQty,removeFromCart,clearCart,getCartTotal,confirmSale:(...a)=>guarded('sale',()=>confirmSale(...a)),cancelSale:(...a)=>guarded('cancelSale:'+a[0],()=>cancelSale(...a)),addExpense:(...a)=>guarded('expense',()=>addExpense(...a)),today,salesToday,expensesToday,totalSales,totalExpenses,openCash:(...a)=>guarded('openCash',()=>openCash(...a)),closeCash:(...a)=>guarded('closeCash',()=>closeCash(...a)),preparePage,refreshDailyContext,loadSalesForDate,loadSalesForRange,loadSalesForCash,loadExpensesForRange,loadMovementsForRange,loadJourneyHistory,loadExpensesForJourney,loadMovementsForJourney,loadCashMovementsForJourney,loadJourneyDetail,daysAgo,getSalePayments,paymentTotals,salePaymentLabel,getOpenJourney,getOpenCash,journeyDurationMinutes,journeyNumber,addCashMovement:(...a)=>guarded('cashMovement',()=>addCashMovement(...a)),updateExpense:(...a)=>guarded('updateExpense:'+a[0],()=>updateExpense(...a)),deleteExpense:(...a)=>guarded('deleteExpense:'+a[0],()=>deleteExpense(...a)),verifyResetPassword:(...a)=>guarded('verifyResetPassword',()=>verifyResetPassword(...a)),cancelResetAuthorization,resetSystem:(...a)=>guarded('resetSystem',()=>resetSystem(...a)),audit};
 })();

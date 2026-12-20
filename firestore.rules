@@ -46,7 +46,7 @@ service cloud.firestore {
     // Autorización temporal para recrear documentos históricos inexistentes.
     // Solo administradores activos; no concede update/delete ni permisos a empleados.
     function restorationGrant() {
-      return admin()
+      return admin() && !resetMaintenance()
         && exists(/databases/$(database)/documents/restoreGrants/$(request.auth.uid))
         && get(/databases/$(database)/documents/restoreGrants/$(request.auth.uid)).data.ownerUid == request.auth.uid
         && get(/databases/$(database)/documents/restoreGrants/$(request.auth.uid)).data.expiresAt > request.time;
@@ -56,8 +56,26 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/system/restoreState)
         && get(/databases/$(database)/documents/system/restoreState).data.active == true;
     }
+    function resetMaintenance() {
+      return maintenance() && get(/databases/$(database)/documents/system/restoreState).data.backupId.matches('^RESET-.*$');
+    }
+    function recentResetAuth() {
+      return signedIn() && request.auth.token.auth_time is int
+        && request.time.toMillis() <= (request.auth.token.auth_time + 900) * 1000;
+    }
+    function resetDelete() {
+      return admin() && resetMaintenance() && recentResetAuth()
+        && get(/databases/$(database)/documents/system/restoreState).data.ownerUid == request.auth.uid;
+    }
     function restorationWrite() {
-      return maintenance() && restorationGrant() && request.method == 'create';
+      return maintenance() && !resetMaintenance() && restorationGrant() && request.method == 'create';
+    }
+    function validMaintenanceTransition() {
+      let nextReset = request.resource.data.backupId.matches('^RESET-.*$');
+      return resetMaintenance()
+        ? (nextReset && recentResetAuth()
+          && get(/databases/$(database)/documents/system/restoreState).data.ownerUid == request.auth.uid)
+        : (!nextReset || (!maintenance() && recentResetAuth() && request.resource.data.active == true));
     }
     match /system/{id} {
       allow read: if active() && id == 'restoreState';
@@ -66,7 +84,8 @@ service cloud.firestore {
         && request.resource.data.backupId is string
         && request.resource.data.ownerUid == request.auth.uid
         && request.resource.data.updatedAt == request.time
-        && request.resource.data.active is bool;
+        && request.resource.data.active is bool
+        && validMaintenanceTransition();
       allow delete: if false;
     }
     match /restoreGrants/{uid} {
@@ -98,7 +117,7 @@ service cloud.firestore {
         && shortText(request.resource.data.dni, 30)
         && shortText(request.resource.data.telefono, 40)
         && validStatus(request.resource.data.estado));
-      allow delete: if (!maintenance() || restorationWrite()) && (admin() && uid != request.auth.uid);
+      allow delete: if (!maintenance() || resetDelete()) && (admin() && uid != request.auth.uid);
     }
 
     match /categories/{id} {
@@ -108,11 +127,12 @@ service cloud.firestore {
         && shortText(request.resource.data.nombre, 80)
         && request.resource.data.nombre.size() > 0
         && validStatus(request.resource.data.estado));
-      allow delete: if (!maintenance() || restorationWrite()) && (admin());
+      allow delete: if (!maintenance() || resetDelete()) && (admin());
     }
     match /deletedCategories/{id} {
       allow read: if admin();
-      allow create, update, delete: if (!maintenance() || restorationWrite()) && (admin());
+      allow create, update: if (!maintenance() || restorationWrite()) && (admin());
+      allow delete: if (!maintenance() || resetDelete()) && admin();
     }
 
     match /products/{id} {
@@ -134,16 +154,19 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock'])
         && nonNegativeInt(request.resource.data.stock)
         && request.resource.data.stock < resource.data.stock));
-      allow delete: if (!maintenance() || restorationWrite()) && (admin());
+      allow delete: if (!maintenance() || resetDelete()) && (admin());
     }
     match /deletedProducts/{id} {
       allow read: if admin();
-      allow create, update, delete: if (!maintenance() || restorationWrite()) && (admin());
+      allow create, update: if (!maintenance() || restorationWrite()) && (admin());
+      allow delete: if (!maintenance() || resetDelete()) && admin();
     }
 
     // Una jornada representa un turno operativo y puede cruzar medianoche.
     match /jornadas/{id} {
       allow read: if admin() || (active() && resource.data.usuarioId == request.auth.uid);
+      // Solo lectura puntual para migrar una caja propia sin jornada documental.
+      allow get: if active() && !exists(journeyPath(id)) && exists(cashPath(id)) && get(cashPath(id)).data.usuarioId == request.auth.uid;
       allow create: if (!maintenance() || restorationWrite()) && (active()
         && request.resource.data.usuarioId == request.auth.uid
         && request.resource.data.cajaId == id
@@ -181,7 +204,7 @@ service cloud.firestore {
             'ajustePorAnulacion','ultimaAnulacionId','ultimaAnulacionFecha','ultimaAnulacionHora','ajustePorGasto','ultimoGastoAjustadoId'
           ]))
       ));
-      allow delete: if (!maintenance() || restorationWrite()) && (admin());
+      allow delete: if (!maintenance() || resetDelete()) && (admin());
     }
 
     match /sales/{id} {
@@ -223,7 +246,7 @@ service cloud.firestore {
         && request.resource.data.items.size() <= 100
         && request.resource.data.createdAt is timestamp || (restorationGrant() && request.resource.data is map && request.resource.data.keys().size() > 0));
       allow update: if (!maintenance() || restorationWrite()) && (admin());
-      allow delete: if (!maintenance() || restorationWrite()) && (admin());
+      allow delete: if (!maintenance() || resetDelete()) && (admin());
     }
 
     match /movements/{id} {
@@ -247,23 +270,34 @@ service cloud.firestore {
         && request.resource.data.stockAnterior - request.resource.data.stockNuevo == request.resource.data.cantidad
         && shortText(request.resource.data.motivo, 300)) || (restorationGrant() && request.resource.data is map && request.resource.data.keys().size() > 0));
       allow update: if (!maintenance() || restorationWrite()) && (false);
-      allow delete: if (!maintenance() || restorationWrite()) && (admin());
+      allow delete: if (!maintenance() || resetDelete()) && (admin());
     }
 
     // Los gastos manuales y automáticos siguen siendo administrados por el administrador.
     match /expenses/{id} {
-      allow read: if admin() || (active() && resource.data.jornadaId is string && exists(journeyPath(resource.data.jornadaId)) && get(journeyPath(resource.data.jornadaId)).data.usuarioId == request.auth.uid);
-      allow create, update, delete: if (!maintenance() || restorationWrite()) && (admin());
+      allow read: if admin() || (active() && (
+        (exists(lockPath(request.auth.uid))
+          && get(lockPath(request.auth.uid)).data.usuarioId == request.auth.uid
+          && get(lockPath(request.auth.uid)).data.estado == 'Abierta'
+          && resource.data.jornadaId == get(lockPath(request.auth.uid)).data.jornadaId
+          && exists(journeyPath(get(lockPath(request.auth.uid)).data.jornadaId))
+          && get(journeyPath(get(lockPath(request.auth.uid)).data.jornadaId)).data.usuarioId == request.auth.uid)
+        || (resource.data.jornadaId is string && exists(journeyPath(resource.data.jornadaId)) && get(journeyPath(resource.data.jornadaId)).data.usuarioId == request.auth.uid)
+      ));
+      allow create, update: if (!maintenance() || restorationWrite()) && (admin());
+      allow delete: if (!maintenance() || resetDelete()) && admin();
     }
     match /deletedExpenses/{id} {
       allow read: if admin();
       allow create: if (!maintenance() || restorationWrite()) && (admin());
-      allow update, delete: if (!maintenance() || restorationWrite()) && (false);
+      allow update: if false;
+      allow delete: if resetDelete();
     }
     match /expenseRevisions/{id} {
       allow read: if admin();
       allow create: if (!maintenance() || restorationWrite()) && (admin());
-      allow update, delete: if (!maintenance() || restorationWrite()) && (false);
+      allow update: if false;
+      allow delete: if resetDelete();
     }
 
     // Ingresos/retiros físicos durante una jornada. No son ventas.
@@ -286,7 +320,7 @@ service cloud.firestore {
         && get(cashPath(request.resource.data.cajaId)).data.estado == 'Abierta'
         && request.resource.data.createdAt is timestamp || (restorationGrant() && request.resource.data is map && request.resource.data.keys().size() > 0));
       allow update: if (!maintenance() || restorationWrite()) && (false);
-      allow delete: if (!maintenance() || restorationWrite()) && (admin());
+      allow delete: if (!maintenance() || resetDelete()) && (admin());
     }
 
     match /cashLocks/{uid} {
@@ -315,7 +349,7 @@ service cloud.firestore {
         && getAfter(cashPath(request.resource.data.cajaId)).data.usuarioId == request.auth.uid
         && getAfter(cashPath(request.resource.data.cajaId)).data.estado == 'Abierta'
         && getAfter(journeyPath(request.resource.data.jornadaId)).data.estado == 'Abierta'));
-      allow delete: if (!maintenance() || restorationWrite()) && (admin() || (active()
+      allow delete: if (!maintenance() || resetDelete()) && (admin() || (active()
         && uid == request.auth.uid
         && resource.data.usuarioId == request.auth.uid
         && resource.data.cajaId is string
@@ -358,7 +392,7 @@ service cloud.firestore {
             'ajustePorAnulacion','ultimaAnulacionId','ultimaAnulacionFecha','ultimaAnulacionHora','ajustePorGasto','ultimoGastoAjustadoId'
           ]))
       ));
-      allow delete: if (!maintenance() || restorationWrite()) && (admin());
+      allow delete: if (!maintenance() || resetDelete()) && (admin());
     }
 
     match /audits/{id} {
@@ -372,7 +406,7 @@ service cloud.firestore {
         && shortText(request.resource.data.usuarioNombre, 220)
         && request.resource.data.createdAt is timestamp || (restorationGrant() && request.resource.data is map && request.resource.data.keys().size() > 0));
       allow update: if (!maintenance() || restorationWrite()) && (false);
-      allow delete: if (!maintenance() || restorationWrite()) && (admin());
+      allow delete: if (!maintenance() || resetDelete()) && (admin());
     }
 
     match /{document=**} { allow read, write: if false; }

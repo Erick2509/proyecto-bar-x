@@ -6,7 +6,8 @@ const BackupManager = (() => {
   let draft=null, imported=null, authorizedAt=0, busy=false;
   const lockRef=()=>db.collection('system').doc('restoreState');
   async function setMaintenance(active,backupId){assertAdmin();await lockRef().set({active,backupId,ownerUid:fbAuth.currentUser.uid,updatedAt:firebase.firestore.FieldValue.serverTimestamp()});}
-  async function isMaintenance(){try{const s=await lockRef().get({source:'server'});return s.exists&&s.data().active===true;}catch(e){throw Error('No se puede comprobar el modo mantenimiento: '+e.message);}}
+  async function maintenanceInfo(){try{const s=await lockRef().get({source:'server'});return s.exists?s.data():null;}catch(e){throw Error('No se puede comprobar el modo mantenimiento: '+e.message);}}
+  async function isMaintenance(){return (await maintenanceInfo())?.active===true;}
   const status=(s,error=false)=>{const e=document.getElementById('backup-status');if(e){e.textContent=s;e.style.color=error?'#dc3545':'';}};
   const progress=(n,total,label)=>{const v=total?Math.floor(n*100/total):0;const e=document.getElementById('backup-progress');if(e){e.replaceChildren();e.textContent=`${label}: ${v}% (${n.toLocaleString('es-PE')}/${total.toLocaleString('es-PE')})`;const bar=document.createElement('div');bar.className='progress';bar.setAttribute('role','progressbar');bar.setAttribute('aria-valuenow',String(v));bar.setAttribute('aria-valuemin','0');bar.setAttribute('aria-valuemax','100');const inner=document.createElement('div');inner.className='progress-bar';inner.style.width=v+'%';bar.append(inner);e.append(bar);}};
   function detailsProgress(docs,index){
@@ -63,7 +64,7 @@ const BackupManager = (() => {
   async function restoreMissing(){
     let stoppedReason=null;
     try{
-      permit();if(!imported)throw Error('Importa el ZIP primero.');if(busy)throw Error('Ya existe una restauración activa.');
+      permit();const maintenance=await maintenanceInfo();if(maintenance?.active&&String(maintenance.backupId||'').startsWith('RESET-'))throw Error('Hay un reinicio pendiente. Termínalo desde Reinicio del sistema antes de restaurar.');if(!imported)throw Error('Importa el ZIP primero.');if(busy)throw Error('Ya existe una restauración activa.');
       if(!confirm('¿Recuperar SOLO los documentos faltantes? Detén previamente las ventas y crea un respaldo actual. No es una restauración total.'))return;
       busy=true;const {docs,manifest}=imported;await ensureRestoreGrant(manifest.backupId);await setMaintenance(true,manifest.backupId);const key=progressKey(manifest.backupId);
       let checkpoint=JSON.parse(localStorage.getItem(key)||'null');
@@ -104,5 +105,5 @@ const BackupManager = (() => {
     finally{busy=false;}
   }
   function resetImport(){if(busy)return;imported=null;authorizedAt=0;const e=document.getElementById('backup-import-panel');if(e)e.hidden=true;const c=document.getElementById('backup-restore-controls');if(c)c.hidden=true;status('Sesión de importación cerrada. Los checkpoints locales no se eliminan.');}
-  return {measure,renderInfo,exportParts,access,addPart,restoreMissing,resetImport,isMaintenance};
+  return {measure,renderInfo,exportParts,access,addPart,restoreMissing,resetImport,isMaintenance,maintenanceInfo};
 })();

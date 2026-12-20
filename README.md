@@ -1,3 +1,7 @@
+# PROYECTO BAR X — V49
+
+Actualización de cierre de jornadas para empleados y reinicio del sistema con contraseña validada, confirmación explícita, progreso por colecciones, mantenimiento y reanudación. **Publica las reglas Firestore V49 junto con la web y prueba en un proyecto de ensayo.** Ver [REVISION_V49.md](REVISION_V49.md).
+
 # ProyectoBarX v35 — Jornadas para operación nocturna
 
 Versión enfocada en bares que comienzan a atender un día y terminan durante la madrugada del siguiente. La operación ya no depende del cambio de fecha: una **jornada** permanece abierta hasta que el usuario la finaliza manualmente.

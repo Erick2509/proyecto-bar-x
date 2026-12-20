@@ -9,5 +9,5 @@ for(const [name,condition] of [
  ['contraseña Firebase',backup.includes('reauthenticateWithCredential')],
  ['buscador por categoría',pages.includes('Store.getCategory(p.categoriaId)?.nombre')],
  ['búsqueda conservada en carrito',pages.includes('previousSearch')],
- ['nueva caché',read('sw.js').includes('proyecto-x-v41')]
+ ['nueva caché',Number(read('sw.js').match(/proyecto-x-v(\d+)/)?.[1])>=41]
 ]){assert.ok(condition,name);console.log('PASS '+name)}

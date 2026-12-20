@@ -65,6 +65,7 @@ const Toast = {
 };
 
 const Modal = {
+  busy: false,
   open(html, options = {}) {
     const overlay = document.getElementById('modal-overlay');
     const modal = document.getElementById('modal');
@@ -76,6 +77,7 @@ const Modal = {
     };
   },
   close() {
+    if(this.busy)return;
     document.getElementById('modal-overlay').classList.add('hidden');
     document.getElementById('modal').innerHTML = '';
     // Si Firestore recibió cambios mientras el usuario estaba dentro de un modal,
@@ -85,6 +87,9 @@ const Modal = {
     }, 0);
   }
 };
+
+// Impide abandonar accidentalmente una operación activa (el navegador decide el mensaje).
+window.addEventListener('beforeunload',event=>{if(Modal.busy){event.preventDefault();event.returnValue='';}});
 
 const ActionGuard = {
   locks: new Set(),

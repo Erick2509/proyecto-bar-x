@@ -191,7 +191,8 @@ const Pages = {
         <h1 class="page-title">Empleados</h1>
         <button class="btn btn-primary" onclick="Pages.openEmpleadoForm()">+ Agregar empleado</button>
       </div>
-      <div class="toolbar">
+      ${this.discountPermissionCard()}
+      <div class="toolbar mt-3">
         <input type="search" class="search-input" id="emp-search" placeholder="Buscar por nombre o correo..." oninput="Pages.filterEmpleados()" />
       </div>
       <div class="table-wrap" id="emp-table-wrap">
@@ -340,12 +341,8 @@ const Pages = {
       return;
     }
 
-    let res;
-    if (id) {
-      res = await Store.updateUser(id, data);
-    } else {
-      res = await Store.addUser(data);
-    }
+    const res=await OperationUI.run('save-employee:'+id,()=>id?Store.updateUser(id,data):Store.addUser(data),{message:id?'Guardando cambios del empleado…':'Creando cuenta y perfil del empleado…'});
+    if(res.skipped)return;
     if (!res.ok) {
       errEl.textContent = res.error;
       errEl.classList.remove('hidden');
@@ -361,15 +358,15 @@ const Pages = {
     confirmAction(`Se enviará un enlace de restablecimiento a ${u.email}. ¿Continuar?`, async () => {
       const res = await Store.sendPasswordReset(id);
       Toast.show(res.ok ? 'Enlace de restablecimiento enviado' : res.error, res.ok ? 'success' : 'error');
-      if (res.ok) Modal.close();
+      if (res.ok) Modal.complete();
       return res;
-    }, { title:'Restablecer contraseña', confirmText:'Enviar enlace', danger:false, key:'reset-password:'+id });
+    }, { title:'Restablecer contraseña', confirmText:'Enviar enlace', danger:false, key:'reset-password:'+id,processingText:'Enviando enlace de restablecimiento…' });
   },
   deleteEmpleado(id) {
     confirmAction('¿Desactivar este empleado?', async () => {
       const res = await Store.deleteUser(id);
       Toast.show(res.ok ? 'Empleado desactivado' : res.error, res.ok ? 'success' : 'error');
-      if (res.ok) { Modal.close(); Router.go('empleados'); }
+      if (res.ok) { Modal.complete(); Router.go('empleados'); }
       return res;
     }, { title:'Desactivar empleado', confirmText:'Desactivar', danger:true, key:'delete-user:'+id });
   },
@@ -435,9 +432,9 @@ const Pages = {
   async saveCategoria(id) {
     const nombre = document.getElementById('cat-nombre').value.trim();
     if (!nombre) { Toast.show('Nombre obligatorio', 'error'); return; }
-    const res = id
-      ? await Store.updateCategory(id, { nombre, estado: document.getElementById('cat-estado')?.value })
-      : await Store.addCategory(nombre);
+    const estado=document.getElementById('cat-estado')?.value;
+    const res=await OperationUI.run('save-category:'+id,()=>id?Store.updateCategory(id,{nombre,estado}):Store.addCategory(nombre),{message:'Guardando categoría…'});
+    if(res.skipped)return;
     if (!res?.ok) {
       Toast.show(res?.error || 'No se pudo guardar la categoría', 'error');
       return;
@@ -456,7 +453,7 @@ const Pages = {
     confirmAction(`La categoría “${c?.nombre || ''}” se eliminará del catálogo. El historial técnico se conservará en archivo. ¿Continuar?`, async () => {
       const res = await Store.deleteCategory(id);
       Toast.show(res.ok ? 'Categoría eliminada correctamente' : res.error, res.ok ? 'success' : 'error');
-      if (res.ok) { Modal.close(); Router.go('categorias'); }
+      if (res.ok) { Modal.complete(); Router.go('categorias'); }
       return res;
     }, { title:'Eliminar categoría', confirmText:'Eliminar definitivamente', danger:true, key:'delete-category:'+id });
   },
@@ -719,12 +716,8 @@ const Pages = {
       errEl.classList.remove('hidden');
       return;
     }
-    let res;
-    if (id) {
-      res = await Store.updateProduct(id, data);
-    } else {
-      res = await Store.addProduct(data);
-    }
+    const res=await OperationUI.run('save-product:'+id,()=>id?Store.updateProduct(id,data):Store.addProduct(data),{message:id?'Guardando cambios del producto…':'Registrando producto e inventario…'});
+    if(res.skipped)return;
     if (!res.ok) {
       errEl.textContent = res.error || 'Error al guardar';
       errEl.classList.remove('hidden');
@@ -770,7 +763,7 @@ const Pages = {
     return confirmAction(`Se agregarán ${cantidad} unidad(es) a ${p?.nombre || 'este producto'} y se registrará un gasto de ${Utils.formatMoney(total)}. ¿Confirmar?`, async () => {
     const res = await Store.addMovement({ productoId, tipo:'Entrada', cantidad, costoUnitario:costo, motivo });
     if (!res.ok) { Toast.show(res.error || 'No se pudo agregar stock', 'error'); return res; }
-    Modal.close(); Toast.show('Stock agregado y gasto registrado', 'success'); Router.go('productos');
+    Modal.complete(); Toast.show('Stock agregado y gasto registrado', 'success'); Router.go('productos');
     return res;
     }, {title:'Confirmar ingreso de stock', confirmText:'Agregar stock', danger:false, key:'add-stock:'+productoId});
   },
@@ -782,7 +775,7 @@ const Pages = {
     confirmAction(`“${p.nombre}” se eliminará del catálogo y dejará de aparecer en ventas e inventario.${avisoStock} El historial de ventas y movimientos se conservará. ¿Continuar?`, async () => {
       const res = await Store.deleteProduct(id);
       Toast.show(res.ok ? 'Producto eliminado correctamente' : res.error, res.ok ? 'success' : 'error');
-      if (res.ok) { Modal.close(); Router.go('productos'); }
+      if (res.ok) { Modal.complete(); Router.go('productos'); }
       return res;
     }, { title:'Eliminar producto', confirmText:'Eliminar definitivamente', danger:true, key:'delete-product:'+id });
   },
@@ -861,7 +854,7 @@ const Pages = {
       Toast.show(res.error, 'error');
       return res;
     }
-    Modal.close();
+    Modal.complete();
     Toast.show('Movimiento registrado' + (tipo === 'Entrada' && costo ? ' · Gasto generado' : ''));
     Router.go('productos');
     return res;
@@ -1051,13 +1044,13 @@ const Pages = {
     return confirmAction(`${id?'Guardar cambios del gasto':'Registrar el gasto'} “${concepto}” por ${Utils.formatMoney(monto)} (${metodoPago}). ¿Confirmar?`,async()=>{
       const r=id?await Store.updateExpense(id,{concepto,categoria,monto,metodoPago}):await Store.addExpense({concepto,categoria,monto,metodoPago});
       if(!r.ok){Toast.show(r.error||'No se pudo guardar el gasto','error');return r;}
-      Modal.close();Toast.show(id?'Gasto actualizado':'Gasto registrado');Router.go('gastos');return r;
+      Modal.complete();Toast.show(id?'Gasto actualizado':'Gasto registrado');Router.go('gastos');return r;
     },{title:id?'Confirmar edición':'Confirmar gasto',confirmText:id?'Guardar cambios':'Registrar gasto',danger:false,key:'gasto:'+id});
   },
   deleteGasto(id) {
     const e=Store.state.expenses.find(x=>x.id===id);if(!e)return Toast.show('Gasto no encontrado','error');
     confirmAction(`Eliminar el gasto “${e.concepto||''}” por ${Utils.formatMoney(e.monto)}. Se archivará el gasto para auditoría; los movimientos de stock originales se conservarán.`,async()=>{
-      const r=await Store.deleteExpense(id);Toast.show(r.ok?'Gasto eliminado':r.error,r.ok?'success':'error');if(r.ok){Modal.close();Router.go('gastos')}return r;
+      const r=await Store.deleteExpense(id);Toast.show(r.ok?'Gasto eliminado':r.error,r.ok?'success':'error');if(r.ok){Modal.complete();Router.go('gastos')}return r;
     },{title:'Eliminar gasto',confirmText:'Eliminar',danger:true,key:'delete-expense:'+id});
   },
 
@@ -1212,7 +1205,8 @@ const Pages = {
           </div>
           <div class="ux-split-check" id="split-check">✅ Las dos partes suman ${Utils.formatMoney(total)}</div>
         </div>
-        <div class="ux-discount-box">
+        <div id="sale-discount-unavailable" class="operation-status is-info ${Store.canApplyDiscount()?'hidden':''}" role="status" aria-live="polite"></div>
+        <div id="sale-discount-box" class="ux-discount-box ${Store.canApplyDiscount()?'':'hidden'}">
           <h3>🏷️ Aplicar descuento</h3>
           <div class="ux-split-row">
             <div class="form-group"><label>Tipo</label><select id="sale-discount-type" onchange="Pages.updateSaleDiscount()"><option value="amount">Soles (S/)</option><option value="percent">Porcentaje (%)</option></select></div>
@@ -1225,6 +1219,7 @@ const Pages = {
       </div>
       <div class="modal-footer"><button class="btn btn-secondary" onclick="Modal.close()">Cancelar</button><button class="btn btn-amber" id="btn-confirm-pay" onclick="Pages.confirmPago()">💳 Confirmar pago</button></div>
     `);
+    this.syncDiscountPolicy();
   },
   selectPayMethod(el) {
     document.querySelectorAll('.pay-method').forEach(m => m.classList.remove('selected'));
@@ -1240,7 +1235,7 @@ const Pages = {
   readSaleDiscount() {
     const subtotal=+Store.getCartTotal().toFixed(2);
     const type=document.getElementById('sale-discount-type')?.value||'amount';
-    const raw=Number(document.getElementById('sale-discount-value')?.value||0);
+    const raw=Store.canApplyDiscount()?Number(document.getElementById('sale-discount-value')?.value||0):0;
     const valid=Number.isFinite(raw)&&raw>=0&&((type==='percent'&&raw<=100)||(type==='amount'&&raw<=subtotal));
     const cents=valid?Math.round((type==='percent'?subtotal*raw/100:raw)*100):0;
     const discount=Math.min(subtotal,cents/100);
@@ -1282,15 +1277,15 @@ const Pages = {
       if(!this.updateSplitPayment())return Toast.show('Revisa los métodos y montos del pago por separado','error');
       const p1={metodo:document.getElementById('split-method-1').value,monto:+Number(document.getElementById('split-amount-1').value).toFixed(2)};
       const p2={metodo:document.getElementById('split-method-2').value,monto:+Number(document.getElementById('split-amount-2').value).toFixed(2)};
-      return confirmAction(`Subtotal ${Utils.formatMoney(discount.subtotal)} · Descuento -${Utils.formatMoney(discount.discount)} · Total ${Utils.formatMoney(total)}. Cobrar en 2 partes: ${p1.metodo} ${Utils.formatMoney(p1.monto)} + ${p2.metodo} ${Utils.formatMoney(p2.monto)}. ¿Confirmar venta?`,async()=>Pages._confirmPagoNow([p1,p2],discount),{title:'Confirmar pago por separado',confirmText:'Cobrar',danger:false,key:'venta'});
+      return confirmAction(`Subtotal ${Utils.formatMoney(discount.subtotal)} · Descuento -${Utils.formatMoney(discount.discount)} · Total ${Utils.formatMoney(total)}. Cobrar en 2 partes: ${p1.metodo} ${Utils.formatMoney(p1.monto)} + ${p2.metodo} ${Utils.formatMoney(p2.monto)}. ¿Confirmar venta?`,async()=>Pages._confirmPagoNow([p1,p2],discount),{title:'Confirmar pago por separado',confirmText:'Cobrar',danger:false,key:'venta',processingText:'Registrando venta y actualizando stock…'});
     }
     const selected=document.querySelector('.pay-method.selected'),method=selected?.getAttribute('data-method')||'Efectivo';
-    confirmAction(`Subtotal ${Utils.formatMoney(discount.subtotal)} · Descuento -${Utils.formatMoney(discount.discount)} · Total a cobrar ${Utils.formatMoney(total)} mediante ${method}. ¿Confirmar venta?`,async()=>Pages._confirmPagoNow(method,discount),{title:'Confirmar venta',confirmText:'Cobrar',danger:false,key:'venta'});
+    confirmAction(`Subtotal ${Utils.formatMoney(discount.subtotal)} · Descuento -${Utils.formatMoney(discount.discount)} · Total a cobrar ${Utils.formatMoney(total)} mediante ${method}. ¿Confirmar venta?`,async()=>Pages._confirmPagoNow(method,discount),{title:'Confirmar venta',confirmText:'Cobrar',danger:false,key:'venta',processingText:'Registrando venta y actualizando stock…'});
   },
   async _confirmPagoNow(paymentInput,discount) {
     const res = await Store.confirmSale(paymentInput,discount);
-    if (!res.ok) { Toast.show(res.error, 'error'); return res; }
-    SetupGuide.mark('saleDone');Modal.close();App.updateCartBadge();
+    if (!res.ok) { Toast.show(res.error, 'error'); return /descuentos para empleados están desactivados/i.test(res.error||'')?{...res,retryable:false}:res; }
+    SetupGuide.mark('saleDone');Modal.complete();App.updateCartBadge();
     const s=res.sale;
     Modal.open(`<div class="modal-body"><div class="sale-success"><div class="ss-icon">✅</div><h2>¡Venta registrada!</h2><p class="ss-meta">N° ${Utils.escapeHtml(s.numero||s.id)}</p><div class="ss-total">Venta guardada correctamente</div><p class="ss-meta">Pago: ${Utils.escapeHtml(Store.salePaymentLabel(s))}</p><div style="display:flex;gap:0.75rem;justify-content:center;flex-wrap:wrap;margin-top:1.5rem"><button class="btn btn-primary" onclick="Modal.close();Router.go('ventas')">🛒 Nueva venta</button><button class="btn btn-secondary" onclick="Modal.close();Router.go('historial')">🧾 Ver historial</button></div></div></div>`);
     return res;
@@ -1558,9 +1553,9 @@ const Pages = {
     confirmAction(`Abrir una nueva jornada con ${Utils.formatMoney(v)} de efectivo inicial. Permanecerá abierta hasta que la finalices manualmente. ¿Confirmar?`,async()=>{
       const r=await Store.openCash(v);
       Toast.show(r.ok?`${r.numero||'Jornada'} abierta. Puedes vender aunque pase medianoche.`:r.error,r.ok?'success':'error');
-      if(r.ok){SetupGuide.mark('cashOpened');Modal.close();Router.go('caja')}
+      if(r.ok){SetupGuide.mark('cashOpened');Modal.complete();Router.go('caja')}
       return r;
-    },{title:'Abrir jornada',confirmText:'Abrir jornada',danger:false,key:'open-cash'});
+    },{title:'Abrir jornada',confirmText:'Abrir jornada',danger:false,key:'open-cash',processingText:'Abriendo jornada y registrando el fondo inicial…'});
   },
 
   _operationStatus(message,kind='info',busy=false){
@@ -1648,9 +1643,9 @@ const Pages = {
     return confirmAction(`${tipo==='Ingreso'?'Ingresar':'Retirar'} ${Utils.formatMoney(monto)}. Motivo: ${concepto}. ¿Confirmar?`,async()=>{
       const r=await Store.addCashMovement({tipo,monto,concepto});
       Toast.show(r.ok?`${tipo} registrado`:r.error,r.ok?'success':'error');
-      if(r.ok){Modal.close();Router.go('caja')}
+      if(r.ok){Modal.complete();Router.go('caja')}
       return r;
-    },{title:`Confirmar ${tipo.toLowerCase()}`,confirmText:'Confirmar',danger:tipo==='Retiro',key:'cash-move'});
+    },{title:`Confirmar ${tipo.toLowerCase()}`,confirmText:'Confirmar',danger:tipo==='Retiro',key:'cash-move',processingText:'Registrando movimiento de efectivo…'});
   },
 
   jornadas() {
@@ -1913,8 +1908,22 @@ const Pages = {
     document.getElementById('report-to').value=d.hasta;
     await this.applyReportRange();
   },
-  async anularVenta(id){const motivo=prompt('Motivo de anulación:')?.trim();if(!motivo)return;confirmAction('La venta será anulada y el stock será devuelto. Esta acción no debe repetirse. ¿Confirmar?',async()=>{const r=await Store.cancelSale(id,motivo);Toast.show(r.ok?'Venta anulada':r.error,r.ok?'success':'error');if(r.ok){Modal.close();Router.go('historial')}return r;},{title:'Anular venta',confirmText:'Anular venta',danger:true,key:'cancel-sale:'+id})}
-,
+  anularVenta(id){
+    if(!Auth.isAdmin())return;
+    Modal.open(`<div class="modal-header"><h2>Anular venta</h2><button class="btn-icon" onclick="Modal.close()" aria-label="Cerrar">✕</button></div>
+      <div class="modal-body"><p>La venta será anulada y el stock devuelto. Indica el motivo para la auditoría.</p>
+      <label class="form-label" for="cancel-sale-reason">Motivo de anulación</label><textarea class="form-control" id="cancel-sale-reason" rows="3" maxlength="800" placeholder="Describe el motivo"></textarea></div>
+      <div class="modal-footer operation-footer"><button class="btn btn-secondary" onclick="Modal.close()">Cancelar</button><button class="btn btn-danger" id="cancel-sale-next">Continuar</button></div>`,{staticBackdrop:true});
+    document.getElementById('cancel-sale-next').onclick=()=>this.confirmCancelSale(id);
+  },
+  confirmCancelSale(id){
+    const motivo=document.getElementById('cancel-sale-reason')?.value.trim();
+    if(!motivo){Toast.show('Indica el motivo de anulación.','error');document.getElementById('cancel-sale-reason')?.focus();return;}
+    confirmAction('La venta será anulada y el stock será devuelto. Esta acción no debe repetirse. ¿Confirmar?',async()=>{
+      const r=await Store.cancelSale(id,motivo);Toast.show(r.ok?'Venta anulada':r.error,r.ok?'success':'error');
+      if(r.ok){Modal.complete();Router.go('historial')}return r;
+    },{title:'Anular venta',confirmText:'Anular venta',danger:true,key:'cancel-sale:'+id,processingText:'Anulando venta y devolviendo stock…'});
+  },
   configuracion() {
     if (!Auth.requireAdmin()) return '';
     const u = Auth.currentUser() || {};
@@ -1963,6 +1972,7 @@ const Pages = {
           <p class="text-muted mt-3 mb-0">La app mantiene carga diferida, límites en historiales y persistencia local para trabajar de forma eficiente.</p>
         </div></div>
       </div>
+      ${this.discountPermissionCard()}
       <div class="card p-3 mt-3" id="backup-manager">
         <h3>🗄️ Copias de seguridad · ZIP único</h3>
         <p class="text-muted">Descarga un solo ZIP de Firestore. Para restaurar documentos faltantes, comprueba la contraseña del administrador y procesa por lotes pequeños. El avance se guarda localmente; si se cierra el navegador, importa de nuevo el mismo ZIP para continuar.</p>
@@ -1989,6 +1999,61 @@ const Pages = {
       </div>`;
   },
 
+  discountPermissionCard(){
+    const p=Store.state.discountPolicy||{known:false,enabled:false};
+    const disabled=!p.known||Router.maintenanceInfo?.active;
+    return `<section class="card discount-policy-card mt-3" id="discount-policy-card">
+      <div class="discount-policy-row">
+        <div><h3>Permisos de descuento</h3><p>Controla si todos los empleados pueden aplicar descuentos en las ventas.</p></div>
+        <button type="button" id="discount-policy-switch" class="discount-policy-switch ${p.known&&p.enabled?'is-on':''}" role="switch" aria-label="Permitir descuentos a todos los empleados" aria-checked="${p.known&&p.enabled}" ${disabled?'disabled':''} onclick="Pages.toggleEmployeeDiscounts()"><span class="discount-switch-knob"></span></button>
+      </div>
+      <div class="discount-policy-current" role="status" aria-live="polite">
+        <span id="discount-policy-badge" class="badge ${p.known?(p.enabled?'badge-success':'badge-neutral'):'badge-warning'}">${p.known?(p.enabled?'Activados para todos':'Desactivados para todos'):'Pendiente de verificar'}</span>
+        <button type="button" id="discount-policy-retry" class="btn btn-sm btn-secondary ${p.known?'hidden':''}" onclick="Pages.refreshDiscountPermission()">Reintentar consulta</button>
+      </div>
+      <p class="ux-help">El cambio se sincroniza con todos los empleados. Cuando está activado, conservan el límite del 20%. El administrador siempre puede aplicar descuentos.</p>
+    </section>`;
+  },
+  syncDiscountPolicy(){
+    const p=Store.state.discountPolicy||{known:false,enabled:false};
+    const sw=document.getElementById('discount-policy-switch'),badge=document.getElementById('discount-policy-badge'),retry=document.getElementById('discount-policy-retry');
+    if(sw){
+      sw.classList.toggle('is-on',p.known&&p.enabled);sw.setAttribute('aria-checked',String(p.known&&p.enabled));sw.disabled=!p.known||!!Router.maintenanceInfo?.active;
+      if(badge){badge.className='badge '+(p.known?(p.enabled?'badge-success':'badge-neutral'):'badge-warning');badge.textContent=p.known?(p.enabled?'Activados para todos':'Desactivados para todos'):'Pendiente de verificar';}
+      retry?.classList.toggle('hidden',p.known);
+    }
+    // El listener actualiza una venta abierta sin destruir el carrito ni cambiar el medio de pago.
+    const box=document.getElementById('sale-discount-box'),notice=document.getElementById('sale-discount-unavailable');
+    if(!box||!notice)return;
+    const allowed=Store.canApplyDiscount();
+    const value=document.getElementById('sale-discount-value'),type=document.getElementById('sale-discount-type');
+    const removed=!allowed&&Number(value?.value||0)>0;
+    box.classList.toggle('hidden',!allowed);notice.classList.toggle('hidden',allowed);
+    if(value){value.disabled=!allowed;if(!allowed)value.value='0';}if(type)type.disabled=!allowed;
+    if(removed)notice.setAttribute('data-discount-cleared','1');
+    if(allowed)notice.removeAttribute('data-discount-cleared');
+    if(!allowed){
+      notice.textContent=(notice.getAttribute('data-discount-cleared')==='1'?'El descuento se retiró. Revisa el nuevo importe a cobrar. ':'')+(p.known?'Los descuentos están desactivados por el administrador.':'El permiso de descuento aún no está confirmado. Puedes cobrar sin descuento.');
+    }
+    this.updateSaleDiscount();
+  },
+  async refreshDiscountPermission(){
+    if(!Auth.isAdmin())return;
+    const r=await OperationUI.run('refresh-discount-policy',()=>Store.refreshDiscountPolicy(),{container:document.getElementById('discount-policy-card'),message:'Consultando permiso de descuento…',success:'Permiso verificado.'});
+    this.syncDiscountPolicy();
+    if(!r.ok&&!r.skipped)Toast.show(r.error,'error');
+  },
+  toggleEmployeeDiscounts(){
+    if(!Auth.isAdmin())return;
+    const p=Store.state.discountPolicy;if(!p?.known)return Toast.show('Primero verifica el permiso global','error');
+    const enabled=!p.enabled;
+    confirmAction(enabled?'Todos los empleados podrán aplicar descuentos de hasta 20% en nuevas ventas. ¿Activar?':'Todos los empleados dejarán de poder aplicar descuentos en nuevas ventas. Las ventas antiguas no cambiarán. ¿Desactivar?',async()=>{
+      const r=await Store.setEmployeeDiscounts(enabled);
+      if(r.ok){Modal.complete();Toast.show(enabled?'Descuentos activados para todos los empleados':'Descuentos desactivados para todos los empleados');}
+      return r;
+    },{title:enabled?'Activar descuentos':'Desactivar descuentos',confirmText:enabled?'Activar para todos':'Desactivar para todos',danger:!enabled,key:'discount-policy',processingText:'Guardando el permiso global en Firebase…'});
+  },
+
   skipSetupSale() {
     SetupGuide.skipSale();
     Toast.show('Venta de prueba omitida. Ya puedes finalizar la configuración.');
@@ -2006,11 +2071,11 @@ const Pages = {
   restartSetup() {
     confirmAction('Se volverá a activar la guía y algunos apartados podrían aparecer bloqueados hasta completar sus requisitos. No se borrará ningún dato.', async()=>{
       SetupGuide.restart();
-      Modal.close();
+      Modal.complete();Toast.show('Tutorial de inicio activado');
       App.buildNav();
       Router.go('configuracion');
       return {ok:true};
-    }, {title:'Activar tutorial de inicio',confirmText:'Activar tutorial',danger:false,key:'restart-setup'});
+    }, {title:'Activar tutorial de inicio',confirmText:'Activar tutorial',danger:false,key:'restart-setup',requiresNetwork:false});
   },
 
   openResetSystemModal(previousError='') {

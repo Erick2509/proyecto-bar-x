@@ -1467,3 +1467,23 @@ select option { background:#1c1a16; color:#f7f3ed; }
 .operation-summary small,.operation-summary span{color:var(--text-secondary)}
 @media(max-width:480px){.operation-footer{display:grid;grid-template-columns:1fr;gap:.5rem}.operation-footer .btn{width:100%}.operation-steps span{font-size:.72rem}.operation-password .btn{padding:.45rem .65rem}}
 @media(prefers-reduced-motion:reduce){.operation-spinner{animation-duration:2s}.operation-progress progress::-webkit-progress-value{transition:none}}
+
+/* V50 · permiso global y feedback de acciones */
+[data-operation-feedback]{margin:.75rem 1.35rem;min-height:2.75rem}
+#login-form [data-operation-feedback],#backup-manager [data-operation-feedback],#discount-policy-card [data-operation-feedback]{margin:.8rem 0 0}
+.discount-policy-card{padding:1.25rem}
+.discount-policy-row{display:flex;align-items:center;justify-content:space-between;gap:1.2rem}
+.discount-policy-row h3{font-size:1.12rem;margin-bottom:.45rem}
+.discount-policy-row p{font-size:.9rem;color:var(--text-secondary);margin:0}
+.discount-policy-switch{width:58px;height:32px;flex:0 0 58px;border:1px solid var(--border);border-radius:100px;background:#554c42;padding:3px;display:flex;align-items:center;transition:background .18s,border-color .18s;cursor:pointer}
+.discount-policy-switch.is-on{background:#31855e;border-color:#51bd89}
+.discount-switch-knob{width:24px;height:24px;background:#fff;border-radius:50%;box-shadow:0 2px 5px #0005;transition:transform .18s}
+.discount-policy-switch.is-on .discount-switch-knob{transform:translateX(25px)}
+.discount-policy-switch:focus-visible{outline:2px solid #e4a548;outline-offset:4px}
+.discount-policy-switch:disabled{opacity:.5;cursor:not-allowed}
+.discount-policy-current{display:flex;align-items:center;flex-wrap:wrap;gap:.6rem;margin:1rem 0 .5rem}
+.discount-policy-current .badge{white-space:normal}
+.discount-policy-card .ux-help{margin:0;color:var(--text-secondary)}
+#sale-discount-unavailable.hidden,#sale-discount-box.hidden{display:none!important}
+@media(max-width:480px){.discount-policy-card{padding:1rem}[data-operation-feedback]{margin:.65rem 1rem}}
+@media(prefers-reduced-motion:reduce){.discount-policy-switch,.discount-switch-knob{transition:none}}

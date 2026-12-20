@@ -88,6 +88,21 @@ service cloud.firestore {
         && validMaintenanceTransition();
       allow delete: if false;
     }
+    // Permiso global; la ausencia del documento conserva el comportamiento V49.
+    function employeeDiscountsEnabled() {
+      return !exists(/databases/$(database)/documents/system/discountPolicy)
+        || get(/databases/$(database)/documents/system/discountPolicy).data.enabled == true;
+    }
+    match /system/discountPolicy {
+      allow read: if active();
+      allow create, update: if admin() && !maintenance()
+        && request.resource.data.keys().hasOnly(['enabled','updatedBy','updatedAt'])
+        && request.resource.data.keys().hasAll(['enabled','updatedBy','updatedAt'])
+        && request.resource.data.enabled is bool
+        && request.resource.data.updatedBy == request.auth.uid
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
     match /restoreGrants/{uid} {
       allow read: if admin() && uid == request.auth.uid;
       allow create, update: if admin() && uid == request.auth.uid
@@ -239,7 +254,8 @@ service cloud.firestore {
         && request.resource.data.descuentoMonto < request.resource.data.subtotal
         && request.resource.data.total + request.resource.data.descuentoMonto >= request.resource.data.subtotal - 0.011
         && request.resource.data.total + request.resource.data.descuentoMonto <= request.resource.data.subtotal + 0.011
-        && (request.resource.data.descuentoMonto <= request.resource.data.subtotal * 0.2 || admin())
+        && (admin() || (request.resource.data.descuentoMonto == 0 && request.resource.data.descuentoValor == 0 && request.resource.data.total == request.resource.data.subtotal)
+          || (employeeDiscountsEnabled() && request.resource.data.descuentoMonto <= request.resource.data.subtotal * 0.2))
         && positiveNumber(request.resource.data.costoTotal)
         && request.resource.data.items is list
         && request.resource.data.items.size() > 0

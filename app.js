@@ -106,6 +106,7 @@ const Router = {
   },
 
   async go(page, options = {}) {
+    if(typeof OperationUI!=='undefined'&&OperationUI.active&&!OperationUI.active.inModal){Toast.show('Espera a que termine la operación en curso.','error');return;}
     if (!Auth.isLoggedIn()) {
       App.showLogin();
       return;
@@ -198,6 +199,7 @@ const App = {
   },
 
   isInteracting() {
+    if(typeof OperationUI!=='undefined'&&OperationUI.active)return true;
     const overlay = document.getElementById('modal-overlay');
     if (overlay && !overlay.classList.contains('hidden')) return true;
     const el = document.activeElement;
@@ -294,7 +296,8 @@ const App = {
       const email = document.getElementById('login-email').value.trim();
       const pass = document.getElementById('login-password').value;
       const err = document.getElementById('login-error');
-      const res = await Store.login(email, pass);
+      const res = await OperationUI.run('login',()=>Store.login(email,pass),{container:document.getElementById('login-form'),message:'Verificando tus credenciales…',success:'Identidad verificada.'});
+      if(res.skipped)return;
       if (!res.ok) {
         err.textContent = res.error;
         err.classList.remove('hidden');
@@ -319,8 +322,10 @@ const App = {
     document.addEventListener('focusout', () => setTimeout(() => this.flushPendingRefresh(), 0));
 
     document.getElementById('btn-logout')?.addEventListener('click', async () => {
+      if(OperationUI.active||Modal.busy)return Toast.show('Espera que termine la operación actual.','error');
       this.stopDayWatch();
-      await Store.logout();
+      const result=await OperationUI.run('logout',async()=>{await Store.logout();return{ok:true};},{container:document.getElementById('btn-logout')?.parentElement,message:'Cerrando sesión…',requiresNetwork:false});
+      if(!result.ok){if(Auth.isLoggedIn())this.startDayWatch();return Toast.show(result.error,'error');}
       this.journeyReminderShown=false;
       this.showLogin();
       Toast.show('Sesión cerrada');

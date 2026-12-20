@@ -1,3 +1,7 @@
+# PROYECTO BAR X — V50
+
+Confirmaciones dinámicas y permiso global de descuentos para todos los empleados, controlado por el administrador desde Configuración o Empleados. **Publica las reglas Firestore V50 junto con la web.** Ver [REVISION_V50.md](REVISION_V50.md) para instalación y pruebas.
+
 # PROYECTO BAR X — V49
 
 Actualización de cierre de jornadas para empleados y reinicio del sistema con contraseña validada, confirmación explícita, progreso por colecciones, mantenimiento y reanudación. **Publica las reglas Firestore V49 junto con la web y prueba en un proyecto de ensayo.** Ver [REVISION_V49.md](REVISION_V49.md).

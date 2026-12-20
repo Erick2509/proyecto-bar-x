@@ -1,6 +1,6 @@
 /* ===== FIREBASE STORE ===== */
 const Store = (() => {
-  const state = { users:[], categories:[], products:[], sales:[], movements:[], expenses:[], cashSessions:[], jornadas:[], cashMovements:[], audits:[], currentUser:null, cart:[] };
+  const state = { users:[], categories:[], products:[], sales:[], movements:[], expenses:[], cashSessions:[], jornadas:[], cashMovements:[], audits:[], currentUser:null, cart:[], discountPolicy:{known:false,enabled:false} };
   const refs = {};
   const mutationLocks = new Set();
   async function guarded(key, fn){ if(resetRunning&&key!=='resetSystem')return{ok:false,error:'El reinicio está en curso'}; if(mutationLocks.has(key)) return {ok:false,error:'Esta operación ya se está procesando'}; mutationLocks.add(key); try{return await fn();}finally{mutationLocks.delete(key);} }
@@ -181,8 +181,62 @@ const Store = (() => {
     return{ok:true,changed:!!previous&&previous!==d,date:d};
   }
   async function refreshDailyContext(){ return resetRunning?{ok:true,changed:false}:bindDailyListeners(false); }
+  // V50: una sola política para todos los empleados, sincronizada por Firestore.
+  const discountPolicyRef=()=>db.collection('system').doc('discountPolicy');
+  function policyEnabled(snap){return !snap.exists || snap.data()?.enabled===true;}
+  function publishDiscountPolicy(known,enabled=false){
+    state.discountPolicy={known:!!known,enabled:!!known&&!!enabled};
+    try{if(typeof Pages!=='undefined')Pages.syncDiscountPolicy?.();}catch(e){console.warn('Interfaz descuentos:',e);}
+  }
+  function canApplyDiscount(){
+    const u=state.currentUser;
+    return !!u&&isActive(u)&&(u.role==='admin'||(u.role==='empleado'&&state.discountPolicy.known&&state.discountPolicy.enabled));
+  }
+  function watchDiscountPolicy(){
+    if(refs.discountPolicy)return;
+    const uid=state.currentUser?.id,generation=fetchGeneration;
+    if(!uid)return;
+    const valid=()=>generation===fetchGeneration&&state.currentUser?.id===uid;
+    publishDiscountPolicy(false);
+    try{
+      refs.discountPolicy=discountPolicyRef().onSnapshot({includeMetadataChanges:true},snap=>{
+        if(!valid())return;
+        if(snap.metadata?.fromCache||snap.metadata?.hasPendingWrites){publishDiscountPolicy(false);return;}
+        publishDiscountPolicy(true,policyEnabled(snap));
+      },err=>{if(!valid())return;console.warn('Política de descuentos:',err);delete refs.discountPolicy;publishDiscountPolicy(false);});
+    }catch(e){console.warn('Política de descuentos:',e);if(valid())publishDiscountPolicy(false);}
+  }
+  async function refreshDiscountPolicy(){
+    if(!state.currentUser)return{ok:false,error:'Sesión no válida'};
+    const uid=state.currentUser.id,generation=fetchGeneration;
+    try{
+      const snap=await discountPolicyRef().get({source:'server'});
+      if(generation!==fetchGeneration||state.currentUser?.id!==uid)return{ok:false,error:'La sesión cambió'};
+      if(snap.metadata?.fromCache||snap.metadata?.hasPendingWrites)throw Error('La configuración aún no está confirmada por Firebase');
+      if(!refs.discountPolicy)watchDiscountPolicy();
+      publishDiscountPolicy(true,policyEnabled(snap));
+      return{ok:true,enabled:state.discountPolicy.enabled};
+    }catch(e){if(generation===fetchGeneration&&state.currentUser?.id===uid)publishDiscountPolicy(false);return{ok:false,error:'No se pudo verificar el permiso global. Revisa la conexión y las reglas V50.'};}
+  }
+  async function setEmployeeDiscounts(enabled){
+    if(!requireAdminStore())return{ok:false,error:'Solo el administrador puede cambiar este permiso'};
+    if(typeof enabled!=='boolean')return{ok:false,error:'Configuración inválida'};
+    const u=state.currentUser,generation=fetchGeneration;
+    try{
+      // Transacción: no encola un cambio de seguridad para un momento posterior sin conexión.
+      await db.runTransaction(async tx=>{
+        const ref=discountPolicyRef();
+        await tx.get(ref);
+        tx.set(ref,{enabled,updatedBy:u.id,updatedAt:firebase.firestore.FieldValue.serverTimestamp()});
+      });
+      if(generation===fetchGeneration&&state.currentUser?.id===u.id)publishDiscountPolicy(true,enabled);
+      return{ok:true,enabled};
+    }catch(e){return{ok:false,error:e?.code==='permission-denied'?'Firebase rechazó el cambio. Revisa las reglas V50 y el modo mantenimiento.':'No se pudo confirmar el cambio: '+(e?.message||'verifica la conexión')};}
+  }
+
   async function loadData(){
     const u=state.currentUser; if(!u)return;
+    watchDiscountPolicy();
     const alreadyCore=coreLoadedFor===u.id && refs.productsLive && refs.openCash;
     if(!alreadyCore){
       coreLoadedFor=u.id;
@@ -370,9 +424,9 @@ const Store = (() => {
     profilePromise=(async()=>{const d=await db.collection('users').doc(uid).get();trackUsage('reads',1,d.exists?[{id:d.id,...d.data()}]:[]);return d.exists?normalizeUser({id:uid,...d.data()}):null;})();
     try{return await profilePromise;}finally{profilePromise=null;}
   }
-  function stop(){fetchGeneration++;pendingFetches.clear();Object.values(refs).forEach(f=>f&&f()); Object.keys(refs).forEach(k=>delete refs[k]); Object.keys(loadedAt).forEach(k=>delete loadedAt[k]); coreLoadedFor=null; liveBusinessDate=null; validatedCashId=null;}
+  function stop(){fetchGeneration++;state.discountPolicy={known:false,enabled:false};pendingFetches.clear();Object.values(refs).forEach(f=>f&&f()); Object.keys(refs).forEach(k=>delete refs[k]); Object.keys(loadedAt).forEach(k=>delete loadedAt[k]); coreLoadedFor=null; liveBusinessDate=null; validatedCashId=null;}
   async function load(){ return new Promise(resolve=>fbAuth.onAuthStateChanged(async u=>{ if(!u){state.currentUser=null;stop();resolve();return;} const profile=await loadProfile(u.uid); if(!profile){await fbAuth.signOut();resolve();return;} state.currentUser=profile; if(!isActive(state.currentUser)){await fbAuth.signOut();state.currentUser=null;resolve();return;} await loadData(); resolve(); })); }
-  async function login(email,password){try{const c=await fbAuth.signInWithEmailAndPassword(email,password);const profile=await loadProfile(c.user.uid);if(!profile||!isActive(profile)){await fbAuth.signOut();return{ok:false,error:'Usuario inactivo o sin perfil'}}state.currentUser=profile;await loadData();return{ok:true,user:state.currentUser}}catch(e){return{ok:false,error:'Correo o contraseña incorrectos'}}}
+  async function login(email,password){try{const c=await fbAuth.signInWithEmailAndPassword(email,password);const profile=await loadProfile(c.user.uid);if(!profile||!isActive(profile)){await fbAuth.signOut();return{ok:false,error:'Usuario inactivo o sin perfil'}}state.currentUser=profile;await loadData();return{ok:true,user:state.currentUser}}catch(e){const code=String(e?.code||'');return{ok:false,error:code==='auth/network-request-failed'?'No se pudo conectar con Firebase. Revisa tu conexión.':code==='auth/too-many-requests'?'Demasiados intentos. Espera unos minutos.':['auth/wrong-password','auth/invalid-credential','auth/user-not-found','auth/invalid-email','auth/invalid-login-credentials'].includes(code)?'Correo o contraseña incorrectos':'No se pudo iniciar sesión. Revisa tu cuenta y conexión.'}}}
   async function logout(){cancelResetAuthorization();stop();state.users=[];state.categories=[];state.products=[];state.sales=[];state.movements=[];state.expenses=[];state.cashSessions=[];state.jornadas=[];state.cashMovements=[];state.audits=[];state.cart=[];state.currentUser=null;await fbAuth.signOut()}
   async function audit(accion,detalle){if(!state.currentUser)return;const t=limaParts();await db.collection('audits').add({...t,accion,detalle,usuarioId:state.currentUser.id,usuarioNombre:`${state.currentUser.nombres||''} ${state.currentUser.apellidos||''}`.trim(),createdAt:firebase.firestore.FieldValue.serverTimestamp()});trackUsage('writes',1)}
   async function safeAudit(accion,detalle){
@@ -609,6 +663,8 @@ const Store = (() => {
     const u=state.currentUser;
     if(!u||!isActive(u))return{ok:false,error:'Sesión no válida'};
     if(!state.cart.length)return{ok:false,error:'Carrito vacío'};
+    const requestedDiscount=Number(discountInput?.value||0);
+    if(!Number.isFinite(requestedDiscount)||requestedDiscount<0)return{ok:false,error:'Descuento inválido'};
     if(state.cart.length>100)return{ok:false,error:'La venta excede el máximo de 100 productos distintos'};
     const allowed=['Efectivo','Yape','Plin','Tarjeta'];
     const split=Array.isArray(paymentInput);
@@ -637,6 +693,11 @@ const Store = (() => {
     let savedPayments=[],savedMethod='';
     try{
       await db.runTransaction(async tx=>{
+        // Leer en la misma transacción: si el administrador cambia el permiso, Firestore reintenta con la política vigente.
+        if(u.role!=='admin'&&requestedDiscount>0){
+          const policy=await tx.get(discountPolicyRef());
+          if(!policyEnabled(policy))throw Error('Los descuentos para empleados están desactivados. Vuelve a Confirmar pago y revisa el importe sin descuento.');
+        }
         const snaps=[];
         for(const i of state.cart)snaps.push([i,await tx.get(db.collection('products').doc(i.productoId))]);
         const items=[];let total=0,costo=0;
@@ -656,7 +717,7 @@ const Store = (() => {
         total=+total.toFixed(2);costo=+costo.toFixed(2);
         const subtotal=total;
         const descuentoTipo=discountInput?.type==='percent'?'percent':'amount';
-        const descuentoValor=Number(discountInput?.value||0);
+        const descuentoValor=requestedDiscount;
         if(!Number.isFinite(descuentoValor)||descuentoValor<0||(descuentoTipo==='percent'&&descuentoValor>100))throw Error('Descuento inválido');
         const descuentoMonto=+(descuentoTipo==='percent'?subtotal*descuentoValor/100:descuentoValor).toFixed(2);
         if(descuentoMonto>subtotal)throw Error('El descuento supera el subtotal');
@@ -1138,5 +1199,5 @@ const Store = (() => {
     return {ok:true,counts,deleted,employeeProfilesDeleted:counts.users||0};
   }
 
-  return {state,load,login,logout,getCategory,getProduct,getUser,stockStatus,lowStockProducts,addUser:(...a)=>guarded('addUser',()=>addUser(...a)),updateUser:(...a)=>guarded('updateUser:'+a[0],()=>updateUser(...a)),sendPasswordReset:(...a)=>guarded('resetPassword:'+a[0],()=>sendPasswordReset(...a)),deleteUser:(...a)=>guarded('deleteUser:'+a[0],()=>deleteUser(...a)),addCategory:(...a)=>guarded('addCategory',()=>addCategory(...a)),updateCategory:(...a)=>guarded('updateCategory:'+a[0],()=>updateCategory(...a)),deleteCategory:(...a)=>guarded('deleteCategory:'+a[0],()=>deleteCategory(...a)),addProduct:(...a)=>guarded('addProduct',()=>addProduct(...a)),updateProduct:(...a)=>guarded('updateProduct:'+a[0],()=>updateProduct(...a)),deleteProduct:(...a)=>guarded('deleteProduct:'+a[0],()=>deleteProduct(...a)),addMovement:(...a)=>guarded('movement:'+a[0]?.productoId,()=>addMovement(...a)),addToCart,updateCartQty,removeFromCart,clearCart,getCartTotal,confirmSale:(...a)=>guarded('sale',()=>confirmSale(...a)),cancelSale:(...a)=>guarded('cancelSale:'+a[0],()=>cancelSale(...a)),addExpense:(...a)=>guarded('expense',()=>addExpense(...a)),today,salesToday,expensesToday,totalSales,totalExpenses,openCash:(...a)=>guarded('openCash',()=>openCash(...a)),closeCash:(...a)=>guarded('closeCash',()=>closeCash(...a)),preparePage,refreshDailyContext,loadSalesForDate,loadSalesForRange,loadSalesForCash,loadExpensesForRange,loadMovementsForRange,loadJourneyHistory,loadExpensesForJourney,loadMovementsForJourney,loadCashMovementsForJourney,loadJourneyDetail,daysAgo,getSalePayments,paymentTotals,salePaymentLabel,getOpenJourney,getOpenCash,journeyDurationMinutes,journeyNumber,addCashMovement:(...a)=>guarded('cashMovement',()=>addCashMovement(...a)),updateExpense:(...a)=>guarded('updateExpense:'+a[0],()=>updateExpense(...a)),deleteExpense:(...a)=>guarded('deleteExpense:'+a[0],()=>deleteExpense(...a)),verifyResetPassword:(...a)=>guarded('verifyResetPassword',()=>verifyResetPassword(...a)),cancelResetAuthorization,resetSystem:(...a)=>guarded('resetSystem',()=>resetSystem(...a)),audit};
+  return {state,load,login,logout,canApplyDiscount,refreshDiscountPolicy,setEmployeeDiscounts:(...a)=>guarded('discount-policy',()=>setEmployeeDiscounts(...a)),getCategory,getProduct,getUser,stockStatus,lowStockProducts,addUser:(...a)=>guarded('addUser',()=>addUser(...a)),updateUser:(...a)=>guarded('updateUser:'+a[0],()=>updateUser(...a)),sendPasswordReset:(...a)=>guarded('resetPassword:'+a[0],()=>sendPasswordReset(...a)),deleteUser:(...a)=>guarded('deleteUser:'+a[0],()=>deleteUser(...a)),addCategory:(...a)=>guarded('addCategory',()=>addCategory(...a)),updateCategory:(...a)=>guarded('updateCategory:'+a[0],()=>updateCategory(...a)),deleteCategory:(...a)=>guarded('deleteCategory:'+a[0],()=>deleteCategory(...a)),addProduct:(...a)=>guarded('addProduct',()=>addProduct(...a)),updateProduct:(...a)=>guarded('updateProduct:'+a[0],()=>updateProduct(...a)),deleteProduct:(...a)=>guarded('deleteProduct:'+a[0],()=>deleteProduct(...a)),addMovement:(...a)=>guarded('movement:'+a[0]?.productoId,()=>addMovement(...a)),addToCart,updateCartQty,removeFromCart,clearCart,getCartTotal,confirmSale:(...a)=>guarded('sale',()=>confirmSale(...a)),cancelSale:(...a)=>guarded('cancelSale:'+a[0],()=>cancelSale(...a)),addExpense:(...a)=>guarded('expense',()=>addExpense(...a)),today,salesToday,expensesToday,totalSales,totalExpenses,openCash:(...a)=>guarded('openCash',()=>openCash(...a)),closeCash:(...a)=>guarded('closeCash',()=>closeCash(...a)),preparePage,refreshDailyContext,loadSalesForDate,loadSalesForRange,loadSalesForCash,loadExpensesForRange,loadMovementsForRange,loadJourneyHistory,loadExpensesForJourney,loadMovementsForJourney,loadCashMovementsForJourney,loadJourneyDetail,daysAgo,getSalePayments,paymentTotals,salePaymentLabel,getOpenJourney,getOpenCash,journeyDurationMinutes,journeyNumber,addCashMovement:(...a)=>guarded('cashMovement',()=>addCashMovement(...a)),updateExpense:(...a)=>guarded('updateExpense:'+a[0],()=>updateExpense(...a)),deleteExpense:(...a)=>guarded('deleteExpense:'+a[0],()=>deleteExpense(...a)),verifyResetPassword:(...a)=>guarded('verifyResetPassword',()=>verifyResetPassword(...a)),cancelResetAuthorization,resetSystem:(...a)=>guarded('resetSystem',()=>resetSystem(...a)),audit};
 })();

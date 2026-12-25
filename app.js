@@ -105,58 +105,131 @@ const Router = {
     inicio: () => Pages.dashboardEmployee()
   },
 
-  async go(page, options = {}) {
-    if(typeof OperationUI!=='undefined'&&OperationUI.active&&!OperationUI.active.inModal){Toast.show('Espera a que termine la operación en curso.','error');return;}
-    if (!Auth.isLoggedIn()) {
-      App.showLogin();
-      return;
-    }
-    // En modo mantenimiento únicamente el administrador puede acceder a Configuración.
-    if(typeof BackupManager!=='undefined' && BackupManager.isMaintenance){
-      let locked=true;this.maintenanceInfo=null;try{this.maintenanceInfo=await BackupManager.maintenanceInfo();locked=this.maintenanceInfo?.active===true;}catch(e){console.warn('Estado de mantenimiento no verificable',e);}
-      if(locked && !(Auth.isAdmin() && page==='configuracion')){
-        this.current='mantenimiento';const main=document.getElementById('main-content');
-        main.innerHTML='<section class="alert alert-warning m-3"><h2>Mantenimiento en curso o estado no verificado</h2><p>Las operaciones están temporalmente inhabilitadas hasta que el administrador complete el mantenimiento o se recupere la conexión.</p>'+(Auth.isAdmin()?'<button class="btn btn-primary" onclick="Router.go(&quot;configuracion&quot;)">Ir a Configuración</button>':'')+'</section>';
-        document.getElementById('fab-cart')?.classList.add('hidden');return;
-      }
-    }
-    // Guard routes
-    const adminOnly = ['movimientos', 'categorias', 'productos', 'empleados', 'gastos', 'reportes', 'configuracion'];
-    if (adminOnly.includes(page) && !Auth.isAdmin()) {
-      Toast.show('Acceso denegado', 'error');
-      page = 'dashboard';
-    }
-    if (Auth.isAdmin() && !SetupGuide.isPageEnabled(page)) {
-      Toast.show(SetupGuide.reason(page), 'error');
-      page = 'configuracion';
-    }
-    this.current = page;
-    if (typeof App !== 'undefined') App.refreshPending = false;
-    const previousScrollY = window.scrollY || 0;
-    const renderer = this.routes[page] || this.routes.dashboard;
-    const main = document.getElementById('main-content');
-    // Carga diferida: solo consultar las colecciones necesarias para la pantalla abierta.
-    if (Store.preparePage) {
-      main.innerHTML = `<div class="ux-data-loading"><div class="spinner-border spinner-border-sm" role="status"></div><span>Cargando datos necesarios…</span></div>`;
-      try { await Store.preparePage(page); } catch (e) { console.warn('Carga diferida:', e); }
-    }
-    main.innerHTML = renderer();
-    this.makeTablesMobileFriendly(main);
-    if (typeof Pages !== 'undefined' && Pages.initPagination) Pages.initPagination(page);
-    App.buildNav();
-    this.updateNav();
-    // Close mobile sidebar
+  navVersion:0,
+  loading:false,
+  maintenanceInfo:null,
+  maintenanceKnown:false,
+  visited:new Set(),
+  sessionUid:null,
+  lastRequested:null,
+  pageNames:{dashboard:'Inicio',inicio:'Inicio',ventas:'Nueva venta',historial:'Historial de ventas',movimientos:'Movimientos',categorias:'Categorías',productos:'Inventario',empleados:'Empleados',gastos:'Gastos',caja:'Jornada y Caja',jornadas:'Jornadas',reportes:'Reportes',configuracion:'Configuración',productosDisponibles:'Inventario disponible'},
+  corePages:new Set(['ventas','productos','productosDisponibles','categorias','configuracion']),
+
+  resetNavigation(){
+    this.navVersion++;this.current=null;this.loading=false;this.maintenanceInfo=null;this.maintenanceKnown=false;this.visited.clear();this.lastRequested=null;this.sessionUid=null;
+  },
+  closeSidebar(){
     document.getElementById('sidebar')?.classList.remove('open');
     document.getElementById('sidebar-backdrop')?.classList.remove('show');
-    // FAB visibility
-    const fab = document.getElementById('fab-cart');
-    if (Auth.isEmployee() && (page === 'ventas' || page === 'inicio' || page === 'productosDisponibles')) {
-      fab.classList.remove('hidden');
-    } else {
-      fab.classList.add('hidden');
+  },
+  renderMaintenance(){
+    this.navVersion++;this.loading=false;this.current='mantenimiento';this.visited.clear();
+    const main=document.getElementById('main-content');
+    if(main)main.innerHTML='<section class="alert alert-warning m-3"><h2>'+ (this.maintenanceKnown?'Mantenimiento en curso':'No se pudo verificar la conexión')+'</h2><p>Las operaciones están temporalmente inhabilitadas hasta que se confirme el estado del sistema.</p><button class="btn btn-primary" onclick="Router.retryNavigation()">Reintentar conexión</button> '+(Auth.isAdmin()?'<button class="btn btn-secondary" onclick="Router.go(&quot;configuracion&quot;)">Ir a Configuración</button>':'')+'</section>';
+    document.getElementById('fab-cart')?.classList.add('hidden');this.updateNav();
+  },
+  retryNavigation(){return this.go(this.lastRequested|| (Auth.isAdmin()?'dashboard':'inicio'));},
+  onMaintenanceState(status){
+    this.maintenanceKnown=status.known;this.maintenanceInfo=status.info;
+    if(!Auth.isLoggedIn()||!this.current)return;
+    if((!status.known||status.info?.active)&&!(Auth.isAdmin()&&this.current==='configuracion')){
+      // Una confirmación remota de mantenimiento bloquea incluso una navegación pendiente.
+      if(this.current!=='mantenimiento'&&(status.info?.active||!this.loading))this.renderMaintenance();
+    }else if(status.known&&!status.info?.active&&this.current==='mantenimiento'&&!this.loading){
+      if(!App.isInteracting())this.retryNavigation();
+    }else if(this.current==='configuracion'){
+      try{Pages.syncDiscountPolicy?.();}catch(_){}
     }
+  },
+  _filters(page){
+    const cfg={
+      productos:[['prod-search','prod-cat-filter','prod-stock-filter'],'filterProductos'],
+      ventas:[['sale-search'],'filterSaleProducts'],
+      productosDisponibles:[['pd-search'],'filterPD'],
+      empleados:[['emp-search'],'filterEmpleados'],
+      historial:[['hist-search','hist-method','hist-journey','hist-from','hist-to'],'filterHistorial'],
+      gastos:[['gasto-search','gasto-cat-filter','gasto-origin-filter','gasto-journey','gasto-from','gasto-to'],'filterGastos'],
+      movimientos:[['mov-search','mov-type','mov-journey','mov-from','mov-to'],'filterMovimientos'],
+      jornadas:[['journey-search','journey-status','journey-from','journey-to'],'filterJornadas']
+    }[page];
+    return cfg?{fn:cfg[1],values:cfg[0].map(id=>[id,document.getElementById(id)?.value]).filter(([,v])=>v!==undefined)}:null;
+  },
+  _render(page,{preserve=false}={}){
+    const main=document.getElementById('main-content'),scroll=window.scrollY||0,filters=preserve?this._filters(page):null,previousPage=preserve?Pages._pages?.[page]:null;
+    const reportInputs=preserve&&page==='reportes'?['report-from','report-to'].map(id=>[id,document.getElementById(id)?.value]):null;
+    main.innerHTML=(this.routes[page]||this.routes.dashboard)();
+    this.makeTablesMobileFriendly(main);Pages.initPagination?.(page);
+    if(filters){
+      let changed=false;
+      for(const [id,value] of filters.values){const el=document.getElementById(id);if(el&&el.value!==value){el.value=value;changed=true;}}
+      if(changed)Pages[filters.fn]?.(false);
+      // Conserva la página actual cuando se actualizan datos en segundo plano.
+      const tbody={productos:'prod-tbody',historial:'hist-tbody',movimientos:'mov-tbody',gastos:'gasto-tbody',empleados:'emp-tbody',caja:'cash-tbody',jornadas:'journey-tbody'}[page];
+      if(previousPage&&tbody)Pages._paginateRows?.(page,tbody,previousPage);
+    }
+    if(reportInputs){for(const [id,value] of reportInputs){const el=document.getElementById(id);if(el&&value!==undefined)el.value=value;}const btn=document.getElementById('report-export');if(btn)btn.disabled=!Pages._reportExportReady;}
+    App.buildNav();this.updateNav();
+    document.getElementById('fab-cart')?.classList.toggle('hidden',!(Auth.isEmployee()&&['ventas','inicio','productosDisponibles'].includes(page)));
     App.updateCartBadge();
-    window.scrollTo(0, options.preserveScroll ? previousScrollY : 0);
+    window.scrollTo(0,preserve?scroll:0);
+  },
+  setDataStatus(message,error=false){
+    let status=document.getElementById('navigation-status');
+    if(!message){status?.remove();return;}
+    if(!status){status=document.createElement('div');status.id='navigation-status';status.setAttribute('role','status');status.setAttribute('aria-live','polite');document.getElementById('main-content')?.prepend(status);}
+    status.className='navigation-status'+(error?' is-error':'');
+    status.innerHTML=error?'<span></span><button class="btn btn-secondary btn-sm" onclick="Router.retryNavigation()">Reintentar</button>':'<span></span><span class="spinner-border spinner-border-sm" aria-hidden="true"></span>';
+    status.querySelector('span').textContent=message;
+  },
+  async go(page, options = {}) {
+    if(typeof OperationUI!=='undefined'&&OperationUI.active&&!OperationUI.active.inModal){Toast.show('Espera a que termine la operación en curso.','error');return;}
+    if(!Auth.isLoggedIn()){App.showLogin();return;}
+    const uid=Auth.currentUser()?.id;
+    if(uid!==this.sessionUid){this.resetNavigation();this.sessionUid=uid;}
+    const adminOnly=['movimientos','categorias','productos','empleados','gastos','reportes','configuracion'];
+    if(adminOnly.includes(page)&&!Auth.isAdmin()){Toast.show('Acceso denegado','error');page='dashboard';}
+    if(!this.routes[page])page=Auth.isAdmin()?'dashboard':'inicio';
+    if(Auth.isAdmin()&&!SetupGuide.isPageEnabled(page)){Toast.show(SetupGuide.reason(page),'error');page='configuracion';}
+    const oldPage=this.current,version=++this.navVersion,main=document.getElementById('main-content');
+    const same=oldPage===page&&options.preserveScroll;
+    const isCurrent=()=>version===this.navVersion&&Auth.isLoggedIn()&&Auth.currentUser()?.id===uid;
+    this.loading=true;this.lastRequested=page;this.current=page;App.refreshPending=false;this.closeSidebar();this.updateNav();
+    let rendered=false,timer=null;
+    const loadingScreen=()=>{main.innerHTML=`<div class="page-header"><h1 class="page-title">${this.pageNames[page]}</h1></div><div class="ux-data-loading" role="status"><div class="spinner-border spinner-border-sm" aria-hidden="true"></div><span>Cargando información…</span></div>`;document.getElementById('fab-cart')?.classList.add('hidden');};
+    if(!same)loadingScreen();
+    try{
+      // Estado en vivo confirmado; la primera visita y la reconexión verifican el servidor.
+      let status={known:true,info:null};
+      if(typeof BackupManager!=='undefined'&&BackupManager.navigationMaintenance)status=await BackupManager.navigationMaintenance();
+      else if(typeof BackupManager!=='undefined'&&BackupManager.maintenanceInfo){try{status={known:true,info:await BackupManager.maintenanceInfo()};}catch(_){status={known:false,info:null};}}
+      if(!isCurrent())return;
+      this.maintenanceKnown=status.known;this.maintenanceInfo=status.info;
+      if((!status.known||status.info?.active)&&!(Auth.isAdmin()&&page==='configuracion')){this.renderMaintenance();return;}
+      // Vistas operativas y apartados ya visitados aparecen inmediatamente; la
+      // consulta pendiente solo actualiza los datos y no vuelve a bloquear el menú.
+      if(this.corePages.has(page)||this.visited.has(page)){
+        this._render(page,{preserve:!!same});rendered=true;
+        timer=setTimeout(()=>{if(isCurrent())this.setDataStatus('Actualizando información…');},160);
+      }
+      const result=Store.preparePage?await Store.preparePage(page):{ok:true,cached:true};
+      if(!isCurrent())return;
+      clearTimeout(timer);
+      // No mostrar cifras vacías como si fueran confirmadas cuando falló la primera carga.
+      if(result?.ok===false&&!rendered){
+        main.innerHTML=`<div class="page-header"><h1 class="page-title">${this.pageNames[page]}</h1></div>`;
+        this.setDataStatus('No se pudieron cargar todos los datos. Reintenta cuando tengas conexión.',true);
+      }else{
+        if(!rendered||(!result?.cached&&!App.isInteracting()))this._render(page,{preserve:rendered||!!same});
+        else if(!result?.cached)App.refreshPending=true;
+        if(result?.ok===false)this.setDataStatus('Información no actualizada. Revisa la conexión o reintenta.',true);
+        else{this.visited.add(page);this.setDataStatus('');}
+      }
+    }catch(e){
+      if(isCurrent()){console.warn('Carga de apartado:',e);if(!rendered)main.innerHTML=`<div class="page-header"><h1 class="page-title">${this.pageNames[page]}</h1></div>`;this.setDataStatus('No se pudo abrir el apartado. Reintenta.',true);}
+    }finally{
+      clearTimeout(timer);
+      if(isCurrent()){this.loading=false;if(App.refreshPending&&!App.isInteracting())App.flushPendingRefresh();}
+    }
   },
 
   makeTablesMobileFriendly(root = document) {
@@ -207,20 +280,21 @@ const App = {
     return ['INPUT','TEXTAREA','SELECT'].includes(el.tagName) || el.isContentEditable;
   },
 
-  requestRefresh() {
-    if (!Auth.isLoggedIn() || !Router.current) return;
-    if (this.isInteracting()) {
-      this.refreshPending = true;
-      return;
-    }
-    this.refreshPending = false;
-    Router.go(Router.current, { preserveScroll: true });
+  refreshTimer:null,
+  requestRefresh(collection=null) {
+    if(!Auth.isLoggedIn()||!Router.current||Router.current==='mantenimiento')return;
+    // El listener de productos actualiza este catálogo y carrito directamente.
+    if(collection==='products'&&!Router.loading&&['ventas','productosDisponibles'].includes(Router.current))return;
+    this.refreshPending=true;
+    if(this.isInteracting()||Router.loading)return;
+    if(this.refreshTimer)return;
+    this.refreshTimer=setTimeout(()=>{this.refreshTimer=null;this.flushPendingRefresh();},100);
   },
 
   flushPendingRefresh() {
-    if (!this.refreshPending || this.isInteracting()) return;
-    this.refreshPending = false;
-    if (Auth.isLoggedIn() && Router.current) Router.go(Router.current, { preserveScroll: true });
+    if(!this.refreshPending||this.isInteracting()||Router.loading)return;
+    this.refreshPending=false;
+    if(Auth.isLoggedIn()&&Router.current&&Router.current!=='mantenimiento')Router.go(Router.current,{preserveScroll:true});
   },
 
   maybeShowJourneyReminder() {
@@ -279,6 +353,7 @@ const App = {
   },
 
   showLogin() {
+    Router.resetNavigation();this.refreshPending=false;clearTimeout(this.refreshTimer);this.refreshTimer=null;
     document.getElementById('login-screen').classList.remove('hidden');
     document.getElementById('app').classList.add('hidden');
   },
@@ -320,6 +395,8 @@ const App = {
 
   bindGlobal() {
     document.addEventListener('focusout', () => setTimeout(() => this.flushPendingRefresh(), 0));
+    window.addEventListener('offline',()=>{if(Auth.isLoggedIn()){if(typeof BackupManager!=='undefined')BackupManager.invalidateNavigationMaintenance?.();if(Router.current)Router.onMaintenanceState({known:false,info:null});}});
+    window.addEventListener('online',()=>{if(Auth.isLoggedIn()&&Router.current==='mantenimiento')Router.retryNavigation();});
 
     document.getElementById('btn-logout')?.addEventListener('click', async () => {
       if(OperationUI.active||Modal.busy)return Toast.show('Espera que termine la operación actual.','error');

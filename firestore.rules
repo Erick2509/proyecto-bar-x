@@ -35,6 +35,72 @@ service cloud.firestore {
             && d.pagos[0].monto + d.pagos[1].monto <= d.total + 0.011)
         );
     }
+    // Las promociones son opcionales; los productos anteriores siguen siendo válidos.
+    function validPromotionData(d) {
+      let fixed = d.get('descuentoMontoUnitario', 0);
+      let enabled = d.get('descuentoActivo', false);
+      // Los documentos antiguos conservan compatibilidad. Solo admin puede cambiar la configuración.
+      return (!d.keys().hasAny(['descuentoPorcentaje','descuentoMinimo','descuentoMontoUnitario','descuentoActivo']))
+        || (d.keys().hasAll(['descuentoPorcentaje','descuentoMinimo'])
+          && positiveNumber(d.descuentoPorcentaje) && d.descuentoPorcentaje < 100
+          && positiveNumber(fixed) && positiveNumber(d.precioVenta)
+          && (fixed == 0 || fixed < d.precioVenta)
+          && (fixed == 0 || d.descuentoPorcentaje == 0)
+          && ((fixed == 0 && d.descuentoPorcentaje == 0) || strictPositive(d.precioVenta))
+          && positiveInt(d.descuentoMinimo) && d.descuentoMinimo <= 1000000
+          && enabled is bool
+          && (d.descuentoPorcentaje > 0 || fixed > 0 || (!enabled && d.descuentoMinimo == 1)));
+    }
+    function validDiscountBreakdown(d) {
+      return !d.keys().hasAny(['descuentoProductoMonto','descuentoManualMonto','descuentoManualTipo','descuentoManualValor'])
+        || (d.keys().hasAll(['descuentoProductoMonto','descuentoManualMonto','descuentoManualTipo','descuentoManualValor'])
+          && positiveNumber(d.descuentoProductoMonto)
+          && positiveNumber(d.descuentoManualMonto)
+          && positiveNumber(d.descuentoManualValor)
+          && d.descuentoManualTipo in ['percent','amount']
+          && d.descuentoProductoMonto < d.subtotal
+          && d.descuentoProductoMonto + d.descuentoManualMonto >= d.descuentoMonto - 0.000001
+          && d.descuentoProductoMonto + d.descuentoManualMonto <= d.descuentoMonto + 0.000001);
+    }
+    // Verificación adicional de la línea que justifica un descuento automático superior al 20%.
+    // Reglas no pueden recorrer un carrito arbitrario; el Store valida todas las líneas en transacción.
+    function approvedHighPromotion(d, item) {
+      let p = get(/databases/$(database)/documents/products/$(item.productoId)).data;
+      let fixed = p.get('descuentoMontoUnitario', 0);
+      let pct = p.get('descuentoPorcentaje', 0);
+      let expected = fixed > 0 ? item.cantidad * fixed : item.subtotal * pct / 100;
+      return p.estado == 'Activo'
+        && p.get('descuentoActivo', true) == true
+        && item.cantidad >= p.get('descuentoMinimo', 1)
+        && item.precioUnitario == p.precioVenta
+        && item.subtotal >= item.cantidad * p.precioVenta - 0.011
+        && item.subtotal <= item.cantidad * p.precioVenta + 0.011
+        && (fixed > p.precioVenta * 0.2 || pct > 20)
+        && item.descuentoMonto > item.subtotal * 0.2
+        && item.descuentoMonto < item.subtotal
+        && item.descuentoMonto >= expected - 0.011
+        && item.descuentoMonto <= expected + 0.011
+        && d.subtotal >= item.subtotal
+        && d.descuentoProductoMonto >= item.descuentoMonto
+        && (d.items.size() > 1 || (d.subtotal == item.subtotal && d.descuentoProductoMonto == item.descuentoMonto));
+    }
+    function approvedPromotionItem(d,item) {
+      return item is map && shortText(item.productoId, 120) && item.productoId.size() > 0
+        && positiveInt(item.cantidad) && strictPositive(item.precioUnitario)
+        && strictPositive(item.subtotal) && strictPositive(item.descuentoMonto)
+        && approvedHighPromotion(d,item);
+    }
+    function approvedPromotionIndex(d) {
+      let idx = d.get('promoAutorizacionIndice', -1);
+      return d.items is list && nonNegativeInt(idx) && idx < d.items.size()
+        && approvedPromotionItem(d,d.items[idx]);
+    }
+    function employeeDiscountWithinLimit(d) {
+      return d.descuentoMonto <= d.subtotal * 0.2 + 0.000001
+        || (d.get('descuentoManualMonto', -1) == 0
+          && d.get('descuentoProductoMonto', -1) == d.descuentoMonto
+          && approvedPromotionIndex(d));
+    }
     function validDate(v) { return v is string && v.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'); }
     function validTime(v) { return v is string && v.matches('^[0-9]{2}:[0-9]{2}:[0-9]{2}$'); }
     function shortText(v, maxLen) { return v is string && v.size() <= maxLen; }
@@ -153,7 +219,7 @@ service cloud.firestore {
     match /products/{id} {
       allow read: if active();
       allow create: if (!maintenance() || restorationWrite()) && (admin()
-        && request.resource.data.keys().hasOnly(['nombre','categoriaId','precioCompra','precioVenta','stock','stockMinimo','descripcion','imagen','estado'])
+        && request.resource.data.keys().hasOnly(['nombre','categoriaId','precioCompra','precioVenta','stock','stockMinimo','descripcion','imagen','estado','descuentoPorcentaje','descuentoMinimo','descuentoMontoUnitario','descuentoActivo'])
         && shortText(request.resource.data.nombre, 160)
         && request.resource.data.nombre.size() > 0
         && shortText(request.resource.data.categoriaId, 80)
@@ -164,8 +230,9 @@ service cloud.firestore {
         && nonNegativeInt(request.resource.data.stockMinimo)
         && shortText(request.resource.data.descripcion, 1000)
         && shortText(request.resource.data.imagen, 80)
-        && validStatus(request.resource.data.estado));
-      allow update: if (!maintenance() || restorationWrite()) && (admin() || (active()
+        && validStatus(request.resource.data.estado)
+        && validPromotionData(request.resource.data));
+      allow update: if (!maintenance() || restorationWrite()) && ((admin() && validPromotionData(request.resource.data)) || (active()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock'])
         && nonNegativeInt(request.resource.data.stock)
         && request.resource.data.stock < resource.data.stock));
@@ -225,7 +292,7 @@ service cloud.firestore {
     match /sales/{id} {
       allow read: if admin() || (active() && resource.data.empleadoId == request.auth.uid);
       allow create: if (!maintenance() || restorationWrite()) && (active()
-        && request.resource.data.keys().hasOnly(['fecha','hora','numero','empleadoId','empleadoNombre','cajaId','jornadaId','items','subtotal','descuentoTipo','descuentoValor','descuentoMonto','total','costoTotal','metodoPago','pagos','estado','createdAt'])
+        && request.resource.data.keys().hasOnly(['fecha','hora','numero','empleadoId','empleadoNombre','cajaId','jornadaId','items','subtotal','descuentoTipo','descuentoValor','descuentoMonto','descuentoProductoMonto','descuentoManualMonto','descuentoManualTipo','descuentoManualValor','promoAutorizacionIndice','total','costoTotal','metodoPago','pagos','estado','createdAt'])
         && request.resource.data.empleadoId == request.auth.uid
         && request.resource.data.numero is string
         && request.resource.data.numero.matches('^V-[A-Z0-9]{6}$')
@@ -251,11 +318,12 @@ service cloud.firestore {
         && request.resource.data.descuentoTipo in ['percent','amount']
         && positiveNumber(request.resource.data.descuentoValor)
         && positiveNumber(request.resource.data.descuentoMonto)
+        && validDiscountBreakdown(request.resource.data)
         && request.resource.data.descuentoMonto < request.resource.data.subtotal
         && request.resource.data.total + request.resource.data.descuentoMonto >= request.resource.data.subtotal - 0.011
         && request.resource.data.total + request.resource.data.descuentoMonto <= request.resource.data.subtotal + 0.011
         && (admin() || (request.resource.data.descuentoMonto == 0 && request.resource.data.descuentoValor == 0 && request.resource.data.total == request.resource.data.subtotal)
-          || (employeeDiscountsEnabled() && request.resource.data.descuentoMonto <= request.resource.data.subtotal * 0.2))
+          || (employeeDiscountsEnabled() && employeeDiscountWithinLimit(request.resource.data)))
         && positiveNumber(request.resource.data.costoTotal)
         && request.resource.data.items is list
         && request.resource.data.items.size() > 0

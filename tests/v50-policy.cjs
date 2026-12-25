@@ -64,7 +64,7 @@ function client(uid,role){
  cart(e2);r=await e2.confirmSale('Efectivo',{type:'percent',value:21});assert.equal(r.ok,false);assert.match(r.error,/20%/);
  emit('system/discountPolicy',{fromCache:true});assert.equal(e.canApplyDiscount(),false);assert.equal(e2.canApplyDiscount(),false);emit('system/discountPolicy');assert.equal(e2.canApplyDiscount(),true);
  assert.equal(sales()[0].descuentoMonto,10,'historial no cambia al modificar permiso');
- assert.match(rules,/match \/system\/discountPolicy/);assert.match(rules,/allow create, update: if admin\(\) && !maintenance\(\)/);assert.match(rules,/employeeDiscountsEnabled\(\) && request\.resource\.data\.descuentoMonto <= request\.resource\.data\.subtotal \* 0\.2/);
+ assert.match(rules,/match \/system\/discountPolicy/);assert.match(rules,/allow create, update: if admin\(\) && !maintenance\(\)/);assert.match(rules,/employeeDiscountsEnabled\(\) && employeeDiscountWithinLimit\(request\.resource\.data\)/);assert.match(rules,/d\.descuentoMonto <= d\.subtotal \* 0\.2/);
  console.log('PASS permiso por defecto, caché no confirmada, sincronización global a 2 empleados y restricción administrador');
  console.log('PASS venta con descuento permitido, bloqueo transaccional sin modificar stock/cart, venta sin descuento, admin exento, pago dividido y límite 20%');
 })().catch(e=>{console.error(e);process.exitCode=1;});

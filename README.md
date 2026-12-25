@@ -1,3 +1,15 @@
+# PROYECTO BAR X — V53
+
+Interruptor individual de promoción por producto, exclusivo del administrador; porcentaje hasta 99.99% o monto fijo inferior al P.V.P.; indicadores de solo lectura para empleados sujetos al permiso global. Incluye las mejoras de stock y navegación V52. **Publica las reglas Firestore V53 junto con la web.** Ver [REVISION_V53.md](REVISION_V53.md) para instalación y pruebas.
+
+# PROYECTO BAR X — V52
+
+Descuentos opcionales por porcentaje o monto fijo por unidad, cantidad mínima, stock con/sin gasto, carga de apartados paralela y navegación con datos recientes y escucha de mantenimiento. **Publica las reglas Firestore V52 junto con la web.** Ver [REVISION_V52.md](REVISION_V52.md) para instalación y pruebas.
+
+# PROYECTO BAR X — V51
+
+Promociones opcionales por producto desde Inventario → Agregar/Editar: porcentaje y cantidad mínima; cálculo automático en el carrito, sincronización mediante los permisos globales de todos los empleados, desglose en historial y reportes. **Publica las reglas Firestore V51 junto con la web.** Ver [REVISION_V51.md](REVISION_V51.md) para instrucciones y pruebas.
+
 # PROYECTO BAR X — V50
 
 Confirmaciones dinámicas y permiso global de descuentos para todos los empleados, controlado por el administrador desde Configuración o Empleados. **Publica las reglas Firestore V50 junto con la web.** Ver [REVISION_V50.md](REVISION_V50.md) para instalación y pruebas.

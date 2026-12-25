@@ -1487,3 +1487,53 @@ select option { background:#1c1a16; color:#f7f3ed; }
 #sale-discount-unavailable.hidden,#sale-discount-box.hidden{display:none!important}
 @media(max-width:480px){.discount-policy-card{padding:1rem}[data-operation-feedback]{margin:.65rem 1rem}}
 @media(prefers-reduced-motion:reduce){.discount-policy-switch,.discount-switch-knob{transition:none}}
+
+/* V51 · promociones por producto */
+.product-promo-form{min-width:0;border:1px solid var(--border, #535353);border-radius:12px;padding:12px;margin:0 0 1rem;background:rgba(34,197,94,.045)}
+.product-promo-form legend{padding:0 6px;font-weight:700;font-size:.94rem;color:var(--text-primary)}
+.product-promo-form .form-row{margin-bottom:0}
+.product-promo-form small{display:block;line-height:1.45;color:var(--text-secondary);margin-top:.6rem}
+.promo-preview{font-size:.86rem;line-height:1.45;padding:.75rem;border-radius:8px;background:rgba(34,197,94,.1);border:1px solid rgba(34,197,94,.32);color:var(--text-primary);margin:0 0 .75rem}
+.promo-preview.is-bad{background:rgba(239,68,68,.1);border-color:rgba(239,68,68,.4)}
+.product-promo-badge{display:inline-block;width:fit-content;max-width:100%;padding:.23rem .45rem;margin:.25rem 0;border-radius:6px;background:rgba(34,197,94,.13);color:var(--text-primary);border:1px solid rgba(34,197,94,.4);font-size:.75rem;font-weight:650;line-height:1.3}
+.promo-note{display:block;color:var(--text-secondary);font-size:.78rem;line-height:1.4}
+.promo-line-total{min-width:70px;text-align:right;color:var(--amber);font-weight:650}
+.promo-line-total del{display:block;font-size:.76rem;color:var(--text-muted);font-weight:400}
+.promo-totals{margin:.75rem 0;font-size:.85rem}
+.promo-totals>div{display:flex;justify-content:space-between;gap:.5rem;margin:.3rem 0}
+
+/* V52: formularios claros de descuentos y entradas de stock */
+.stock-choice{border:1px solid var(--border);background:var(--bg-elevated);border-radius:10px;padding:.8rem;margin-bottom:1rem}
+.stock-choice>label{display:block;font-weight:600;margin-bottom:.45rem}
+.stock-choice select{width:100%;max-width:100%}
+.stock-choice .promo-preview{margin:.65rem 0 0}
+.stock-current{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.5rem;margin-bottom:1rem}
+.stock-current span{color:var(--text-secondary);font-size:.85rem}
+.stock-preview>div{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:.3rem 0}
+.stock-preview strong{color:var(--text-primary);text-align:right}
+#product-promo-amount-group.hidden,#product-promo-percent-group.hidden,#initial-stock-choice.hidden,#stock-add-cost-group.hidden,#mov-mode-group.hidden,#mov-costo-group.hidden,#mov-preview.hidden{display:none!important}
+.navigation-status{display:flex;justify-content:space-between;align-items:center;gap:.65rem;padding:.65rem .8rem;margin-bottom:.8rem;border:1px solid var(--border);border-radius:8px;color:var(--text-secondary);font-size:.85rem;background:var(--bg-elevated)}
+.navigation-status.is-error{border-color:#9a5f31;color:var(--text-primary)}
+.navigation-status .spinner-border{flex-shrink:0}
+
+/* V53 · promoción por producto: controles administrativos e indicadores de solo lectura */
+.product-promo-badge.is-on{background:rgba(34,197,94,.15);border-color:rgba(34,197,94,.48);color:var(--text-primary)}
+.product-promo-badge.is-on>span:first-child{color:#67dc9b}
+.product-promo-badge.is-off{background:rgba(140,140,140,.08);border-color:var(--border);color:var(--text-secondary);font-weight:500}
+.product-promo-badge.is-off>span:first-child{color:var(--text-secondary)}
+.promo-control{display:flex;flex-direction:column;align-items:flex-start;gap:.2rem;min-width:105px;max-width:210px;margin:.3rem 0}
+.promo-control-row{display:flex;align-items:center;gap:.45rem;flex-wrap:nowrap}
+.promo-control-label{font-size:.78rem;font-weight:600;color:var(--text-secondary)}
+.product-promo-switch{width:44px;height:25px;flex:0 0 44px;padding:2px}
+.product-promo-switch .discount-switch-knob{height:19px;width:19px}
+.product-promo-switch.is-on .discount-switch-knob{transform:translateX(18px)}
+.promo-form-switch{display:flex;align-items:center;justify-content:space-between;gap:12px;border:1px solid var(--border);border-radius:10px;padding:.75rem;margin:.4rem 0 1rem;background:var(--bg-elevated);cursor:pointer}
+.promo-form-switch strong,.promo-form-switch small{display:block}
+.promo-form-switch small{margin-top:.25rem;color:var(--text-secondary)}
+.promo-form-switch input[type="checkbox"]{appearance:none;-webkit-appearance:none;width:54px;height:30px;flex:0 0 54px;margin:0;border:1px solid var(--border);border-radius:100px;background:#554c42;position:relative;cursor:pointer}
+.promo-form-switch input[type="checkbox"]:before{content:"";position:absolute;left:3px;top:3px;width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:0 2px 4px #0005;transition:transform .16s}
+.promo-form-switch input[type="checkbox"]:checked{background:#31855e;border-color:#51bd89}
+.promo-form-switch input[type="checkbox"]:checked:before{transform:translateX(24px)}
+.promo-form-switch input[type="checkbox"]:focus-visible{outline:2px solid var(--amber,#e4a548);outline-offset:3px}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+@media(prefers-reduced-motion:reduce){.promo-form-switch input[type="checkbox"]:before{transition:none}}

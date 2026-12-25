@@ -39,18 +39,21 @@ const Store = (() => {
   function mergeState(name,docs){ const m=new Map(state[name].map(x=>[x.id,x])); docs.forEach(x=>m.set(x.id,x)); state[name]=[...m.values()]; }
   function listenScoped(key,name,source,{replace=false,predicate=null}={}){
     refs[key]?.();
+    const generation=fetchGeneration;
     return new Promise(resolve=>{
       let first=true;
       refs[key]=source.onSnapshot(snap=>{
+        if(generation!==fetchGeneration){resolve({ok:false,error:'La sesión cambió'});return;}
         const docs=normalizeDocs(name,snap);
         // En el primer snapshot se cobra por cada documento devuelto; después, por cada cambio.
         const readCount=first?Math.max(1,snap.size):snap.docChanges().length; trackUsage('reads',readCount, first?docs:snap.docChanges().map(c=>({id:c.doc.id,...c.doc.data()})));
         if(replace)replaceState(name,docs);
         else if(predicate){ state[name]=state[name].filter(x=>!predicate(x)); mergeState(name,docs); }
         else mergeState(name,docs);
-        first=false; resolve();
-        if(Auth?.isLoggedIn?.() && Router?.current) App?.requestRefresh?.();
-      },err=>{ console.error('Firestore '+name+':',err); try{Toast.show('Error cargando '+name+': '+(err.message||err),'error')}catch(_){} resolve(); });
+        first=false; resolve({ok:true});
+        if(name==='products'){try{if(typeof Pages!=='undefined')Pages.syncProductPromotions?.();}catch(e){console.warn('Promociones:',e);}}
+        if(Auth?.isLoggedIn?.() && Router?.current) App?.requestRefresh?.(name);
+      },err=>{ console.error('Firestore '+name+':',err); try{Toast.show('Error cargando '+name+': '+(err.message||err),'error')}catch(_){} if(generation===fetchGeneration)delete refs[key];resolve({ok:false,error:err.message||'No se pudo cargar '+name}); });
     });
   }
   async function fetchInto(name,source,{replace=false,cacheKey=null,ttl=300000,predicate=null,serverOnly=false}={}){
@@ -69,6 +72,7 @@ const Store = (() => {
         if(replace)replaceState(name,docs);
         else if(predicate){state[name]=state[name].filter(x=>!predicate(x));mergeState(name,docs);}
         else mergeState(name,docs);
+        if(snap.metadata?.fromCache||snap.metadata?.hasPendingWrites)return{ok:false,error:'Datos locales sin confirmar; revisa la conexión.'};
         loadedAt[key]=Date.now();return{ok:true,count:docs.length};
       }catch(e){console.error('Carga '+name,e);return{ok:false,error:e.message};}
     })();
@@ -177,7 +181,8 @@ const Store = (() => {
     const saleQuery=u.role==='admin'?db.collection('sales').where('fecha','==',d):db.collection('sales').where('empleadoId','==',u.id).where('fecha','==',d);
     const tasks=[listenScoped('todaySales','sales',saleQuery,{predicate:x=>x.fecha===d&&(u.role==='admin'||x.empleadoId===u.id)})];
     if(u.role==='admin') tasks.push(listenScoped('todayExpenses','expenses',db.collection('expenses').where('fecha','==',d),{predicate:x=>x.fecha===d}));
-    await Promise.all(tasks);
+    const results=await Promise.all(tasks);const bad=results.find(r=>r?.ok===false);
+    if(bad){liveBusinessDate=null;return bad;}
     return{ok:true,changed:!!previous&&previous!==d,date:d};
   }
   async function refreshDailyContext(){ return resetRunning?{ok:true,changed:false}:bindDailyListeners(false); }
@@ -216,7 +221,7 @@ const Store = (() => {
       if(!refs.discountPolicy)watchDiscountPolicy();
       publishDiscountPolicy(true,policyEnabled(snap));
       return{ok:true,enabled:state.discountPolicy.enabled};
-    }catch(e){if(generation===fetchGeneration&&state.currentUser?.id===uid)publishDiscountPolicy(false);return{ok:false,error:'No se pudo verificar el permiso global. Revisa la conexión y las reglas V50.'};}
+    }catch(e){if(generation===fetchGeneration&&state.currentUser?.id===uid)publishDiscountPolicy(false);return{ok:false,error:'No se pudo verificar el permiso global. Revisa la conexión y las reglas V53.'};}
   }
   async function setEmployeeDiscounts(enabled){
     if(!requireAdminStore())return{ok:false,error:'Solo el administrador puede cambiar este permiso'};
@@ -231,11 +236,19 @@ const Store = (() => {
       });
       if(generation===fetchGeneration&&state.currentUser?.id===u.id)publishDiscountPolicy(true,enabled);
       return{ok:true,enabled};
-    }catch(e){return{ok:false,error:e?.code==='permission-denied'?'Firebase rechazó el cambio. Revisa las reglas V50 y el modo mantenimiento.':'No se pudo confirmar el cambio: '+(e?.message||'verifica la conexión')};}
+    }catch(e){return{ok:false,error:e?.code==='permission-denied'?'Firebase rechazó el cambio. Revisa las reglas V53 y el modo mantenimiento.':'No se pudo confirmar el cambio: '+(e?.message||'verifica la conexión')};}
   }
 
-  async function loadData(){
-    const u=state.currentUser; if(!u)return;
+  let coreLoadPromise=null,coreLoadUid=null;
+  function loadData(){
+    const uid=state.currentUser?.id;if(!uid)return Promise.resolve();
+    if(coreLoadPromise&&coreLoadUid===uid)return coreLoadPromise;
+    coreLoadUid=uid;
+    const pending=loadDataOnce();coreLoadPromise=pending;
+    return pending.finally(()=>{if(coreLoadPromise===pending){coreLoadPromise=null;coreLoadUid=null;}});
+  }
+  async function loadDataOnce(){
+    const u=state.currentUser,gen=fetchGeneration;if(!u)return;
     watchDiscountPolicy();
     const alreadyCore=coreLoadedFor===u.id && refs.productsLive && refs.openCash;
     if(!alreadyCore){
@@ -250,19 +263,32 @@ const Store = (() => {
       const journeyQuery=db.collection('jornadas').where('usuarioId','==',u.id).where('estado','==','Abierta');
       const journey=listenScoped('openJourney','jornadas',journeyQuery,{predicate:x=>x.usuarioId===u.id&&x.estado==='Abierta'});
       await Promise.all([cats,products,cash,journey]);
+      if(gen!==fetchGeneration)return;
       const legacyOpen=getOpenCash(u.id);
       if(legacyOpen&&!getOpenJourney(u.id))await ensureJourneyForOpenCash(legacyOpen);
     }
     await bindDailyListeners(!refs.todaySales);
   }
   async function loadUsers(){ return fetchInto('users',db.collection('users'),{replace:true,cacheKey:'users',ttl:900000}); }
+  // Hasta seis consultas simultáneas, sin requerir nuevos índices de Firestore.
+  async function fetchDates(dates,load){
+    const gen=fetchGeneration;let error=null,allCached=true;
+    for(let i=0;i<dates.length;i+=6){
+      if(gen!==fetchGeneration)return{ok:false,error:'La sesión cambió durante la consulta'};
+      const results=await Promise.all(dates.slice(i,i+6).map(load));
+      const bad=results.find(r=>!r?.ok);if(bad&&!error)error=bad;
+      if(results.some(r=>!r?.cached))allCached=false;
+    }
+    if(gen!==fetchGeneration)return{ok:false,error:'La sesión cambió durante la consulta'};
+    return error||{ok:true,cached:allCached};
+  }
   async function loadSalesHistory(){
     const u=state.currentUser; if(!u)return; const start=daysAgo(30);
     if(u.role==='admin') return fetchInto('sales',db.collection('sales').where('fecha','>=',start).orderBy('fecha','desc'),{cacheKey:'salesHistory',ttl:300000});
     // Para empleados consultamos 31 días por fecha exacta para mantener compatibilidad con reglas e índices simples.
     if(loadedAt.salesHistory && Date.now()-loadedAt.salesHistory<300000)return{ok:true,cached:true};
-    for(let i=0;i<=30;i++){ const date=daysAgo(i); await fetchInto('sales',db.collection('sales').where('empleadoId','==',u.id).where('fecha','==',date),{cacheKey:'empSales:'+date,ttl:300000}); }
-    loadedAt.salesHistory=Date.now(); return{ok:true};
+    const result=await fetchDates(Array.from({length:31},(_,i)=>daysAgo(i)),date=>fetchInto('sales',db.collection('sales').where('empleadoId','==',u.id).where('fecha','==',date),{cacheKey:'empSales:'+date,ttl:300000}));
+    if(result.ok)loadedAt.salesHistory=Date.now();return result;
   }
   async function loadSalesForDate(date){
     if(!/^\d{4}-\d{2}-\d{2}$/.test(String(date||'')))return{ok:false,error:'Fecha inválida'};
@@ -277,11 +303,7 @@ const Store = (() => {
     }
     const dates=datesInRange(desde,hasta,366);
     if(!dates.length)return{ok:false,error:'El rango solicitado es demasiado amplio'};
-    for(const date of dates){
-      const result=await fetchInto('sales',db.collection('sales').where('empleadoId','==',u.id).where('fecha','==',date),{cacheKey:'empSales:'+date,ttl:300000});
-      if(!result.ok)return result;
-    }
-    return{ok:true};
+    return fetchDates(dates,date=>fetchInto('sales',db.collection('sales').where('empleadoId','==',u.id).where('fecha','==',date),{cacheKey:'empSales:'+date,ttl:300000}));
   }
   async function loadSalesForCash(cashId,{force=false}={}){
     cashId=String(cashId||'').trim();
@@ -303,8 +325,8 @@ const Store = (() => {
     const u=state.currentUser; if(!u)return;
     if(u.role==='admin') return fetchInto('cashSessions',db.collection('cashSessions').where('fecha','>=',daysAgo(45)).orderBy('fecha','desc').limit(80),{cacheKey:'cashHistory',ttl:300000});
     if(loadedAt.cashHistory && Date.now()-loadedAt.cashHistory<300000)return{ok:true,cached:true};
-    for(let i=0;i<14;i++){const date=daysAgo(i);await fetchInto('cashSessions',db.collection('cashSessions').where('usuarioId','==',u.id).where('fecha','==',date),{cacheKey:'cash:'+date,ttl:300000});}
-    loadedAt.cashHistory=Date.now(); return{ok:true};
+    const result=await fetchDates(Array.from({length:14},(_,i)=>daysAgo(i)),date=>fetchInto('cashSessions',db.collection('cashSessions').where('usuarioId','==',u.id).where('fecha','==',date),{cacheKey:'cash:'+date,ttl:300000}));
+    if(result.ok)loadedAt.cashHistory=Date.now();return result;
   }
   function mergeLegacyCashAsJourneys(){
     const existing=new Set(state.jornadas.map(j=>j.id));
@@ -342,11 +364,8 @@ const Store = (() => {
       return fetchInto('jornadas',db.collection('jornadas').where('fechaApertura','>=',daysAgo(60)).orderBy('fechaApertura','desc').limit(120),{cacheKey:'journeyHistory',ttl:180000});
     }
     if(loadedAt.journeyHistory && Date.now()-loadedAt.journeyHistory<180000)return{ok:true,cached:true};
-    for(let i=0;i<30;i++){
-      const date=daysAgo(i);
-      await fetchInto('jornadas',db.collection('jornadas').where('usuarioId','==',u.id).where('fechaApertura','==',date),{cacheKey:'journey:'+date,ttl:300000});
-    }
-    loadedAt.journeyHistory=Date.now();return{ok:true};
+    const result=await fetchDates(Array.from({length:30},(_,i)=>daysAgo(i)),date=>fetchInto('jornadas',db.collection('jornadas').where('usuarioId','==',u.id).where('fechaApertura','==',date),{cacheKey:'journey:'+date,ttl:300000}));
+    if(result.ok)loadedAt.journeyHistory=Date.now();return result;
   }
   async function loadExpensesForJourney(jornadaId,{force=false}={}){
     jornadaId=String(jornadaId||'').trim();if(!jornadaId)return{ok:false,error:'Jornada inválida'};
@@ -387,34 +406,27 @@ const Store = (() => {
     return bad||{ok:true};
   }
   async function preparePage(page){
-    if(!state.currentUser)return;
-    await refreshDailyContext();
-    if(['empleados','movimientos','gastos'].includes(page))await loadUsers();
-    if(page==='empleados')return;
-    if(page==='movimientos')await loadMovements();
-    if(page==='gastos')await loadExpensesHistory();
-    if(page==='historial')await Promise.all([loadSalesHistory(),loadJourneyHistory(), state.currentUser.role==='admin'?loadUsers():Promise.resolve()]);
-    if(page==='dashboard'||page==='inicio'){
-      const open=getOpenCash(state.currentUser.id);
-      if(open)await Promise.all([loadSalesForCash(open.id),loadCashMovementsForJourney(open.id),loadExpensesForJourney(open.id)]);
+    const u=state.currentUser,gen=fetchGeneration;if(!u)return{ok:false,error:'Sesión no válida'};
+    const tasks=[refreshDailyContext()];
+    if(['empleados','movimientos','gastos'].includes(page))tasks.push(loadUsers());
+    if(page==='movimientos')tasks.push(loadMovements(),loadJourneyHistory());
+    if(page==='gastos')tasks.push(loadExpensesHistory(),loadJourneyHistory());
+    if(page==='historial')tasks.push(loadSalesHistory(),loadJourneyHistory(),...(u.role==='admin'?[loadUsers()]:[]));
+    if(page==='reportes')tasks.push(loadSalesHistory(),loadExpensesHistory(),loadJourneyHistory());
+    if(page==='caja'||page==='jornadas'){
+      tasks.push(loadCashHistory(),loadJourneyHistory());
+      if(page==='jornadas'&&u.role==='admin')tasks.push(loadUsers());
     }
-    if(page==='caja'){
-      await Promise.all([loadCashHistory(),loadJourneyHistory()]);
-      mergeLegacyCashAsJourneys();
-      const open=getOpenCash(state.currentUser.id);
-      if(open){
-        await ensureJourneyForOpenCash(open);
-        await Promise.all([loadSalesForCash(open.id),loadCashMovementsForJourney(open.id),loadExpensesForJourney(open.id)]);
-      }
+    const open=getOpenCash(u.id);
+    if(open&&['dashboard','inicio','caja','jornadas'].includes(page)){
+      if(page==='caja'&&!getOpenJourney(u.id))tasks.push(ensureJourneyForOpenCash(open).then(j=>j?{ok:true}:{ok:false,error:'No se pudo validar la jornada'}));
+      tasks.push(loadSalesForCash(open.id),loadCashMovementsForJourney(open.id),loadExpensesForJourney(open.id));
+      if(page==='jornadas'&&u.role==='admin')tasks.push(loadMovementsForJourney(open.id));
     }
-    if(page==='jornadas'){
-      await Promise.all([loadJourneyHistory(),loadCashHistory(), state.currentUser.role==='admin'?loadUsers():Promise.resolve()]);
-      mergeLegacyCashAsJourneys();
-      const open=getOpenCash(state.currentUser.id);
-      if(open)await Promise.all([loadSalesForCash(open.id),loadCashMovementsForJourney(open.id),state.currentUser.role==='admin'?Promise.all([loadExpensesForJourney(open.id),loadMovementsForJourney(open.id)]):loadExpensesForJourney(open.id)]);
-    }
-    if(page==='gastos'||page==='movimientos')await loadJourneyHistory();
-    if(page==='reportes')await Promise.all([loadSalesHistory(),loadExpensesHistory(),loadJourneyHistory()]);
+    const results=await Promise.all(tasks);
+    if(gen!==fetchGeneration)return{ok:false,error:'La sesión cambió'};
+    if(page==='caja'||page==='jornadas')mergeLegacyCashAsJourneys();
+    const bad=results.find(r=>r?.ok===false);return bad||{ok:true,cached:results.slice(1).every(r=>r?.cached===true)&&!results[0]?.changed};
   }
   let profilePromise=null, profileUid=null;
   async function loadProfile(uid){
@@ -424,7 +436,7 @@ const Store = (() => {
     profilePromise=(async()=>{const d=await db.collection('users').doc(uid).get();trackUsage('reads',1,d.exists?[{id:d.id,...d.data()}]:[]);return d.exists?normalizeUser({id:uid,...d.data()}):null;})();
     try{return await profilePromise;}finally{profilePromise=null;}
   }
-  function stop(){fetchGeneration++;state.discountPolicy={known:false,enabled:false};pendingFetches.clear();Object.values(refs).forEach(f=>f&&f()); Object.keys(refs).forEach(k=>delete refs[k]); Object.keys(loadedAt).forEach(k=>delete loadedAt[k]); coreLoadedFor=null; liveBusinessDate=null; validatedCashId=null;}
+  function stop(){fetchGeneration++;coreLoadPromise=null;coreLoadUid=null;try{if(typeof BackupManager!=='undefined')BackupManager.stopNavigationWatch?.();}catch(_){}state.discountPolicy={known:false,enabled:false};pendingFetches.clear();Object.values(refs).forEach(f=>f&&f()); Object.keys(refs).forEach(k=>delete refs[k]); Object.keys(loadedAt).forEach(k=>delete loadedAt[k]); coreLoadedFor=null; liveBusinessDate=null; validatedCashId=null;}
   async function load(){ return new Promise(resolve=>fbAuth.onAuthStateChanged(async u=>{ if(!u){state.currentUser=null;stop();resolve();return;} const profile=await loadProfile(u.uid); if(!profile){await fbAuth.signOut();resolve();return;} state.currentUser=profile; if(!isActive(state.currentUser)){await fbAuth.signOut();state.currentUser=null;resolve();return;} await loadData(); resolve(); })); }
   async function login(email,password){try{const c=await fbAuth.signInWithEmailAndPassword(email,password);const profile=await loadProfile(c.user.uid);if(!profile||!isActive(profile)){await fbAuth.signOut();return{ok:false,error:'Usuario inactivo o sin perfil'}}state.currentUser=profile;await loadData();return{ok:true,user:state.currentUser}}catch(e){const code=String(e?.code||'');return{ok:false,error:code==='auth/network-request-failed'?'No se pudo conectar con Firebase. Revisa tu conexión.':code==='auth/too-many-requests'?'Demasiados intentos. Espera unos minutos.':['auth/wrong-password','auth/invalid-credential','auth/user-not-found','auth/invalid-email','auth/invalid-login-credentials'].includes(code)?'Correo o contraseña incorrectos':'No se pudo iniciar sesión. Revisa tu cuenta y conexión.'}}}
   async function logout(){cancelResetAuthorization();stop();state.users=[];state.categories=[];state.products=[];state.sales=[];state.movements=[];state.expenses=[];state.cashSessions=[];state.jornadas=[];state.cashMovements=[];state.audits=[];state.cart=[];state.currentUser=null;await fbAuth.signOut()}
@@ -536,6 +548,39 @@ const Store = (() => {
       return{ok:true};
     }catch(e){return{ok:false,error:e?.code==='permission-denied'?'Firestore no permitió eliminar la categoría. Publica las reglas incluidas en esta versión.':(e.message||'No se pudo eliminar la categoría')}}
   }
+  // V51: promoción opcional configurada por el administrador, sin alterar el precio base.
+  // V53: promoción definida por el administrador, activación individual y permiso global de empleados.
+  function normalizePromotion(percentValue,minValue,amountValue=0,unitPrice=undefined){
+    const blank=v=>v===undefined||v===null||String(v).trim()==='';
+    const percent=blank(percentValue)?0:Number(percentValue),amount=blank(amountValue)?0:Number(amountValue),minQty=blank(minValue)?1:Number(minValue);
+    if(!Number.isFinite(percent)||percent<0||percent>=100||Math.abs(percent*100-Math.round(percent*100))>1e-6)
+      return {ok:false,error:'Ingresa un porcentaje desde 0 hasta 99.99%, con hasta dos decimales.'};
+    if(!Number.isFinite(amount)||amount<0||Math.abs(amount*100-Math.round(amount*100))>1e-6)
+      return {ok:false,error:'Ingresa un descuento en soles válido, con hasta dos decimales.'};
+    if(percent>0&&amount>0)return {ok:false,error:'Elige descuento por monto o porcentaje, no ambos.'};
+    if((percent>0||amount>0)&&unitPrice!==undefined&&(!Number.isFinite(Number(unitPrice))||Math.round(Number(unitPrice)*100)<1))
+      return {ok:false,error:'Configura un precio de venta positivo para ofrecer un descuento.'};
+    if(amount>0&&unitPrice!==undefined&&Math.round(amount*100)>=Math.round(Number(unitPrice)*100))
+      return {ok:false,error:'El monto de descuento por unidad debe ser menor al precio de venta.'};
+    if(!Number.isSafeInteger(minQty)||minQty<1||minQty>1000000)
+      return {ok:false,error:'La cantidad mínima debe ser un número entero entre 1 y 1,000,000.'};
+    if(!percent&&!amount&&minQty>1)return {ok:false,error:'Ingresa un descuento para usar una cantidad mínima, o deja ambos campos vacíos.'};
+    return {ok:true,percent,amount,type:amount>0?'amount':'percent',value:amount||percent,minQty:percent||amount?minQty:1};
+  }
+  function productPromotion(p){
+    const v=normalizePromotion(p?.descuentoPorcentaje,p?.descuentoMinimo,p?.descuentoMontoUnitario,p?.precioVenta);
+    if(!v.ok)return {percent:0,amount:0,type:'percent',value:0,minQty:1,enabled:false,configured:false};
+    const configured=v.value>0;
+    // Compatibilidad: las promociones antiguas válidas siguen activas si no tienen interruptor.
+    const enabled=configured&&(p?.descuentoActivo===undefined||p.descuentoActivo===true);
+    return {percent:v.percent,amount:v.amount,type:v.type,value:v.value,minQty:v.minQty,configured,enabled};
+  }
+  function stockExpenseChoice(value,legacy){
+    if(value===undefined)return {ok:true,withExpense:!!legacy};
+    if(value===true||value==='con')return {ok:true,withExpense:true};
+    if(value===false||value==='sin')return {ok:true,withExpense:false};
+    return {ok:false,error:'Elige si el ingreso de stock se registra con gasto o sin gasto.'};
+  }
   function validateProductData(data, current=null){
     const nombre=String(data?.nombre??current?.nombre??'').trim();
     const categoriaId=String(data?.categoriaId??current?.categoriaId??'').trim();
@@ -549,22 +594,35 @@ const Store = (() => {
     if(!Number.isFinite(precioVenta)||precioVenta<0)return{ok:false,error:'Precio de venta inválido'};
     if(!Number.isFinite(stock)||stock<0||!Number.isInteger(stock))return{ok:false,error:'El stock debe ser un número entero mayor o igual a 0'};
     if(!Number.isFinite(stockMinimo)||stockMinimo<0||!Number.isInteger(stockMinimo))return{ok:false,error:'El stock mínimo debe ser un número entero mayor o igual a 0'};
-    return{ok:true,value:{nombre,categoriaId,precioCompra,precioVenta,stock,stockMinimo,descripcion:String(data?.descripcion??current?.descripcion??'').trim(),imagen:String(data?.imagen??current?.imagen??'📦').trim()||'📦',estado:data?.estado==='Inactivo'?'Inactivo':'Activo'}};
+    const promo=normalizePromotion(data?.descuentoPorcentaje??current?.descuentoPorcentaje,data?.descuentoMinimo??current?.descuentoMinimo,data?.descuentoMontoUnitario??current?.descuentoMontoUnitario,precioVenta);
+    if(!promo.ok)return promo;
+    const requested=data?.descuentoActivo??current?.descuentoActivo;
+    if(requested!==undefined&&typeof requested!=='boolean')return {ok:false,error:'Estado de promoción inválido.'};
+    const promotionEnabled=promo.value>0&&(requested===undefined||requested===true);
+    return{ok:true,value:{nombre,categoriaId,precioCompra,precioVenta,stock,stockMinimo,descuentoPorcentaje:promo.percent,descuentoMontoUnitario:promo.amount,descuentoMinimo:promo.minQty,descuentoActivo:promotionEnabled,descripcion:String(data?.descripcion??current?.descripcion??'').trim(),imagen:String(data?.imagen??current?.imagen??'📦').trim()||'📦',estado:(data?.estado??current?.estado)==='Inactivo'?'Inactivo':'Activo'}};
   }
   async function addProduct(data){
     if(!requireAdminStore())return{ok:false,error:'Solo el administrador puede crear productos'};
     const v=validateProductData(data); if(!v.ok)return v;
+    const p=v.value,stock=p.stock,choice=stockExpenseChoice(data?.registrarGasto,p.precioCompra>0);
+    if(!choice.ok)return choice;
+    const withExpense=stock>0&&choice.withExpense,expenseTotal=withExpense?+(stock*p.precioCompra).toFixed(2):0;
+    if(withExpense&&(!Number.isFinite(expenseTotal)||expenseTotal<=0))return {ok:false,error:'Ingresa un costo de compra mayor a cero o elige Sin gasto.'};
     try{
-      const id=docId(),t=limaParts(),p=v.value,stock=p.stock,jornadaId=journeyIdForCurrent();
+      const id=docId(),t=limaParts(),jornadaId=journeyIdForCurrent(),links=jornadaId?{jornadaId,cajaId:jornadaId}:{};
       const b=db.batch();b.set(db.collection('products').doc(id),p);
+      let movement=null,expense=null;
       if(stock>0){
-        const mid=docId();
-        b.set(db.collection('movements').doc(mid),{...t,...(jornadaId?{jornadaId,cajaId:jornadaId}:{}),productoId:id,productoNombre:p.nombre,tipo:'Entrada',cantidad:stock,stockAnterior:0,stockNuevo:stock,usuarioId:state.currentUser.id,motivo:'Stock inicial'});
-        if(p.precioCompra>0)b.set(db.collection('expenses').doc(),{...t,...(jornadaId?{jornadaId,cajaId:jornadaId}:{}),concepto:`Stock inicial: ${p.nombre}`,categoria:'Stock',monto:+(stock*p.precioCompra).toFixed(2),origen:'Stock inicial',metodoPago:'Otro',usuarioId:state.currentUser.id});
+        const mid=docId(),expenseRef=withExpense?db.collection('expenses').doc():null;
+        movement={...t,...links,productoId:id,productoNombre:p.nombre,tipo:'Entrada',cantidad:stock,stockAnterior:0,stockNuevo:stock,usuarioId:state.currentUser.id,motivo:'Stock inicial',gastoGenerado:withExpense,gastoMonto:expenseTotal,...(expenseRef?{gastoId:expenseRef.id}:{})};
+        b.set(db.collection('movements').doc(mid),movement);movement={id:mid,...movement};
+        if(expenseRef){const payload={...t,...links,concepto:`Stock inicial: ${p.nombre}`,categoria:'Stock',monto:expenseTotal,origen:'Stock inicial',metodoPago:'Otro',usuarioId:state.currentUser.id};b.set(expenseRef,payload);expense={id:expenseRef.id,...payload};}
       }
-      await b.commit();trackUsage('writes',1+(stock>0?1:0)+(stock>0&&p.precioCompra>0?1:0));
+      await b.commit();trackUsage('writes',1+(stock>0?1:0)+(withExpense?1:0));
       if(!state.products.some(x=>x.id===id))state.products.push({id,...p});
-      await safeAudit('CREAR_PRODUCTO',p.nombre);return{ok:true,product:{id,...p}};
+      if(movement)mergeState('movements',[movement]);
+      if(expense){mergeState('expenses',[expense]);if(jornadaId)delete loadedAt['expensesJourney:'+jornadaId];}
+      await safeAudit('CREAR_PRODUCTO',p.nombre);return{ok:true,product:{id,...p},gastoGenerado:withExpense,gastoMonto:expenseTotal};
     }catch(e){return{ok:false,error:e.message||'No se pudo crear el producto'}}
   }
   async function updateProduct(id,data){
@@ -575,6 +633,22 @@ const Store = (() => {
       const {stock,...patch}=v.value;
       await db.collection('products').doc(id).update(patch);trackUsage('writes',1);Object.assign(p,patch);await safeAudit('EDITAR_PRODUCTO',p.nombre);return{ok:true};
     }catch(e){return{ok:false,error:e.message||'No se pudo actualizar el producto'}}
+  }
+  async function setProductPromotionActive(id,enabled){
+    if(!requireAdminStore())return {ok:false,error:'Solo el administrador puede activar o desactivar promociones'};
+    if(typeof enabled!=='boolean')return {ok:false,error:'Estado de promoción inválido'};
+    if(!id)return {ok:false,error:'Producto inválido'};
+    try{
+      const ref=db.collection('products').doc(id);
+      await db.runTransaction(async tx=>{
+        const snap=await tx.get(ref);if(!snap.exists)throw Error('Producto no encontrado');
+        if(enabled&&!productPromotion(snap.data()).configured)throw Error('Primero configura un descuento válido en Editar producto.');
+        tx.update(ref,{descuentoActivo:enabled});
+      });
+      const p=getProduct(id);if(p)p.descuentoActivo=enabled;
+      await safeAudit('PROMOCION_PRODUCTO',`${id} · ${enabled?'Activada':'Desactivada'}`);
+      return{ok:true,enabled};
+    }catch(e){return{ok:false,error:e.message||'No se pudo cambiar la promoción'}}
   }
   async function deleteProduct(id){
     try{
@@ -595,27 +669,33 @@ const Store = (() => {
       return{ok:true};
     }catch(e){return{ok:false,error:e?.code==='permission-denied'?'Firestore no permitió eliminar el producto. Publica las reglas incluidas en esta versión.':(e.message||'No se pudo eliminar el producto')}}
   }
-  async function addMovement({productoId,tipo,cantidad,costoUnitario,motivo}){
+  async function addMovement({productoId,tipo,cantidad,costoUnitario,motivo,registrarGasto}){
     if(!requireAdminStore())return{ok:false,error:'Solo el administrador puede registrar movimientos manuales'};
     const allowed=['Entrada','Salida','Merma','Ajuste +','Ajuste -'];
     cantidad=Number(cantidad); costoUnitario=Number(costoUnitario||0);
     if(!allowed.includes(tipo))return{ok:false,error:'Tipo de movimiento inválido'};
-    if(!Number.isFinite(cantidad)||cantidad<=0||!Number.isInteger(cantidad))return{ok:false,error:'La cantidad debe ser un entero mayor a 0'};
-    if(!Number.isFinite(costoUnitario)||costoUnitario<0)return{ok:false,error:'Costo unitario inválido'};
+    if(!Number.isSafeInteger(cantidad)||cantidad<=0)return{ok:false,error:'La cantidad debe ser un entero mayor a 0'};
+    const choice=stockExpenseChoice(registrarGasto,tipo==='Entrada'&&costoUnitario>0);if(!choice.ok)return choice;
+    if(tipo!=='Entrada'&&choice.withExpense)return {ok:false,error:'Solo las entradas de stock pueden generar un gasto de compra.'};
+    const withExpense=tipo==='Entrada'&&choice.withExpense,expenseTotal=withExpense?+(cantidad*costoUnitario).toFixed(2):0;
+    if(withExpense&&(!Number.isFinite(costoUnitario)||costoUnitario<=0||!Number.isFinite(expenseTotal)||expenseTotal<=0))return{ok:false,error:'Ingresa un costo de compra mayor a cero o elige Sin gasto.'};
     const pr=db.collection('products').doc(productoId);
-    const jornadaId=journeyIdForCurrent();
+    const jornadaId=journeyIdForCurrent(),links=jornadaId?{jornadaId,cajaId:jornadaId}:{};
+    let savedMovement=null,savedExpense=null;
     try{
       await db.runTransaction(async tx=>{
-        const s=await tx.get(pr);if(!s.exists)throw Error('Producto no encontrado');
-        const p=s.data(),old=Number(p.stock)||0;const negative=['Salida','Merma','Ajuste -'].includes(tipo);const neu=negative?old-cantidad:old+cantidad;
-        if(neu<0)throw Error('Stock insuficiente');
-        const t=limaParts(),m={...t,...(jornadaId?{jornadaId,cajaId:jornadaId}:{}),productoId,productoNombre:p.nombre,tipo,cantidad,stockAnterior:old,stockNuevo:neu,usuarioId:state.currentUser.id,motivo:String(motivo||'').trim()};
-        // El precio de compra maestro del inventario se conserva. Un ingreso de stock puede tener un costo puntual distinto sin sobrescribirlo.
-        tx.update(pr,{stock:neu});
-        tx.set(db.collection('movements').doc(),m);
-        if(tipo==='Entrada'&&costoUnitario>0)tx.set(db.collection('expenses').doc(),{...t,...(jornadaId?{jornadaId,cajaId:jornadaId}:{}),concepto:`Compra de stock: ${p.nombre}`,categoria:'Stock',monto:+(cantidad*costoUnitario).toFixed(2),origen:'Compra de stock',metodoPago:'Otro',usuarioId:state.currentUser.id});
+        const snap=await tx.get(pr);if(!snap.exists)throw Error('Producto no encontrado');
+        const p=snap.data(),old=Number(p.stock)||0;const negative=['Salida','Merma','Ajuste -'].includes(tipo);const neu=negative?old-cantidad:old+cantidad;
+        if(!Number.isSafeInteger(neu)||neu<0)throw Error('Stock insuficiente o cantidad fuera de rango');
+        const t=limaParts(),movementRef=db.collection('movements').doc(),expenseRef=withExpense?db.collection('expenses').doc():null;
+        const m={...t,...links,productoId,productoNombre:p.nombre,tipo,cantidad,stockAnterior:old,stockNuevo:neu,usuarioId:state.currentUser.id,motivo:String(motivo||'').trim(),...(tipo==='Entrada'?{gastoGenerado:withExpense,gastoMonto:expenseTotal,...(expenseRef?{gastoId:expenseRef.id}:{})}:{})};
+        // La entrada no altera el costo maestro. Si se eligió Sin gasto, no se crea ningún documento de gasto.
+        tx.update(pr,{stock:neu});tx.set(movementRef,m);savedMovement={id:movementRef.id,...m};
+        if(expenseRef){const payload={...t,...links,concepto:`Compra de stock: ${p.nombre}`,categoria:'Stock',monto:expenseTotal,origen:'Compra de stock',metodoPago:'Otro',usuarioId:state.currentUser.id};tx.set(expenseRef,payload);savedExpense={id:expenseRef.id,...payload};}
       });
-      await safeAudit('MOVIMIENTO_STOCK',`${tipo} ${productoId} x${cantidad}`);return{ok:true};
+      if(savedMovement){mergeState('movements',[savedMovement]);const p=getProduct(productoId);if(p&&p.stock===savedMovement.stockAnterior)p.stock=savedMovement.stockNuevo;}
+      if(savedExpense){mergeState('expenses',[savedExpense]);if(jornadaId)delete loadedAt['expensesJourney:'+jornadaId];}
+      await safeAudit('MOVIMIENTO_STOCK',`${tipo} ${productoId} x${cantidad}${tipo==='Entrada'?(withExpense?' · con gasto':' · sin gasto'):''}`);return{ok:true,gastoGenerado:withExpense,gastoMonto:expenseTotal};
     }catch(e){return{ok:false,error:e.message||'No se pudo registrar el movimiento'}}
   }
   function addToCart(productoId,qty=1){
@@ -635,7 +715,41 @@ const Store = (() => {
     const i=state.cart.find(x=>x.productoId===id);if(i)i.cantidad=c;return{ok:true};
   }
   function removeFromCart(id){state.cart=state.cart.filter(x=>x.productoId!==id)} function clearCart(){state.cart=[]}
-  function getCartTotal(){return state.cart.reduce((s,i)=>s+(getProduct(i.productoId)?.precioVenta||0)*i.cantidad,0)}
+  const toCents=n=>Math.round((Number(n)+Number.EPSILON)*100);
+  function priceProductLine(p,qty,enabled=canApplyDiscount()){
+    const cantidad=Number(qty),price=Number(p?.precioVenta||0);
+    const subtotalCents=toCents(price*cantidad);
+    const promo=productPromotion(p);
+    const eligible=promo.enabled&&cantidad>=promo.minQty;
+    const configuredCents=promo.type==='amount'?toCents(promo.amount)*cantidad:Math.round(subtotalCents*promo.percent/100);
+    // Mantén el comportamiento anterior hasta 20% y un saldo positivo por línea.
+    const previousCap=promo.type==='percent'&&promo.percent<=20?Math.floor(subtotalCents/5):subtotalCents;
+    const discountCents=enabled&&eligible?Math.max(0,Math.min(configuredCents,previousCap,subtotalCents-1)):0;
+    return {subtotal:subtotalCents/100,discount:discountCents/100,total:(subtotalCents-discountCents)/100,percent:promo.percent,amount:promo.amount,type:promo.type,value:promo.value,minQty:promo.minQty,enabled:promo.enabled,eligible,applied:enabled&&discountCents>0};
+  }
+  function priceCartLines(lines,enabled){
+    let gross=0,automatic=0;
+    const priced=lines.map(({p,qty,id})=>{
+      const line=priceProductLine(p,qty,enabled);
+      gross+=toCents(line.subtotal);automatic+=toCents(line.discount);
+      return {id,qty,...line,unitPrice:Number(p?.precioVenta||0)};
+    });
+    const signature=JSON.stringify(priced.map(l=>[l.id,l.qty,l.unitPrice,l.discount,l.applied?l.percent:0,l.applied?l.amount:0,l.applied?l.minQty:1]));
+    return {subtotal:gross/100,autoDiscount:automatic/100,net:(gross-automatic)/100,lines:priced,signature};
+  }
+  function quotePricing(pricing,type='amount',value=0){
+    type=type==='percent'?'percent':'amount';
+    const raw=Number(value),gross=toCents(pricing.subtotal),auto=toCents(pricing.autoDiscount),net=gross-auto;
+    const legitimate=Number.isFinite(raw)&&raw>=0&&(type==='percent'?raw<=100:toCents(raw)<=net);
+    const manual=legitimate?(type==='percent'?Math.round(net*raw/100):toCents(raw)):0;
+    const discount=auto+manual,total=gross-discount;
+    return {...pricing,type,value:raw,manualDiscount:manual/100,discount:discount/100,total:total/100,valid:legitimate&&total>0,manualLimit:Math.max(0,Math.floor(gross/5)-auto)/100,adminRequired:manual>0&&discount*5>gross,pricingSignature:pricing.signature};
+  }
+  function getCartPricing(){
+    return priceCartLines(state.cart.map(i=>({id:i.productoId,qty:i.cantidad,p:getProduct(i.productoId)})),canApplyDiscount());
+  }
+  function getCartTotal(){return getCartPricing().subtotal;}
+  function getSaleQuote(type,value){return quotePricing(getCartPricing(),type,value);}
   let validatedCashId=null;
   async function ensureCashLock(caja,{force=false}={}){
     const u=state.currentUser;
@@ -683,6 +797,8 @@ const Store = (() => {
     for(const i of state.cart){
       if(!i?.productoId||!Number.isInteger(Number(i.cantidad))||Number(i.cantidad)<=0)return{ok:false,error:'El carrito contiene una cantidad inválida'};
     }
+    const cartSnapshot=state.cart.map(i=>({...i}));
+    if(new Set(cartSnapshot.map(i=>i.productoId)).size!==cartSnapshot.length)return{ok:false,error:'El carrito contiene productos duplicados'};
     await refreshDailyContext();
     const caja=getOpenCash(u.id);
     if(!caja)return{ok:false,error:'Debes abrir una jornada antes de registrar una venta'};
@@ -690,40 +806,57 @@ const Store = (() => {
     if(!jornada)return{ok:false,error:'No se pudo validar la jornada activa'};
     const lock=await ensureCashLock(caja);if(!lock.ok)return lock;
     const saleRef=db.collection('sales').doc();
-    let savedPayments=[],savedMethod='';
+    let savedPayments=[],savedMethod='',savedQuote=null;
     try{
       await db.runTransaction(async tx=>{
-        // Leer en la misma transacción: si el administrador cambia el permiso, Firestore reintenta con la política vigente.
-        if(u.role!=='admin'&&requestedDiscount>0){
-          const policy=await tx.get(discountPolicyRef());
-          if(!policyEnabled(policy))throw Error('Los descuentos para empleados están desactivados. Vuelve a Confirmar pago y revisa el importe sin descuento.');
-        }
+        // La configuración y el precio se vuelven a leer dentro de la misma transacción.
         const snaps=[];
-        for(const i of state.cart)snaps.push([i,await tx.get(db.collection('products').doc(i.productoId))]);
-        const items=[];let total=0,costo=0;
+        for(const i of cartSnapshot)snaps.push([i,await tx.get(db.collection('products').doc(i.productoId))]);
+        const lines=[];
         for(const [i,s] of snaps){
           if(!s.exists)throw Error('Uno de los productos ya no existe');
           const p=s.data(),qty=Number(i.cantidad),stock=Number(p.stock),precioVenta=Number(p.precioVenta),precioCompra=Number(p.precioCompra||0);
           if(p.estado!=='Activo')throw Error(`${p.nombre||'Producto'} no está activo`);
           if(!Number.isInteger(stock)||stock<qty)throw Error(`Stock insuficiente para ${p.nombre||'producto'}`);
           if(!Number.isFinite(precioVenta)||precioVenta<0||!Number.isFinite(precioCompra)||precioCompra<0)throw Error(`Precio inválido en ${p.nombre||'producto'}`);
-          const sub=precioVenta*qty;
-          items.push({productoId:s.id,nombre:String(p.nombre||''),cantidad:qty,precioUnitario:precioVenta,costoUnitario:precioCompra,subtotal:+sub.toFixed(2)});
-          total+=sub;costo+=precioCompra*qty;
+          lines.push({id:s.id,qty,p,s,stock,precioCompra});
+        }
+        let promoAllowed=u.role==='admin';
+        if(u.role!=='admin'&&(requestedDiscount>0||lines.some(l=>{const p=productPromotion(l.p);return p.enabled&&l.qty>=p.minQty;})||Number(discountInput.autoDiscount||0)>0)){
+          const policy=await tx.get(discountPolicyRef());
+          promoAllowed=policyEnabled(policy);
+          if(!promoAllowed&&(requestedDiscount>0||Number(discountInput.autoDiscount||0)>0))
+            throw Error('Los descuentos para empleados están desactivados. Vuelve a Confirmar pago y revisa el importe sin descuento.');
+        }
+        const pricing=priceCartLines(lines,promoAllowed);
+        const q=quotePricing(pricing,discountInput?.type,requestedDiscount);
+        if(discountInput.pricingSignature!==undefined&&(
+           q.pricingSignature!==discountInput.pricingSignature||toCents(q.subtotal)!==toCents(discountInput.subtotal)||
+           toCents(q.autoDiscount)!==toCents(discountInput.autoDiscount)||toCents(q.manualDiscount)!==toCents(discountInput.manualDiscount)||toCents(q.total)!==toCents(discountInput.total))){
+          throw Error('El precio o descuento cambió. Vuelve a Confirmar pago y revisa el nuevo importe antes de cobrar.');
+        }
+        if(!q.valid)throw Error('El descuento debe ser válido y el total debe ser mayor a S/ 0.00');
+        if(q.adminRequired&&u.role!=='admin')throw Error('El descuento adicional supera el límite del 20%. Conserva la promoción autorizada o solicita al administrador.');
+        const subtotal=q.subtotal,descuentoMonto=q.discount,total=q.total;
+        const descuentoTipo=q.autoDiscount>0?'amount':q.type,descuentoValor=q.autoDiscount>0?descuentoMonto:q.value;
+        const descuentoProductoMonto=q.autoDiscount,descuentoManualMonto=q.manualDiscount,descuentoManualTipo=q.type,descuentoManualValor=q.value;
+        const items=[];let costo=0;
+        for(let idx=0;idx<lines.length;idx++){
+          const {p,qty,s,stock,precioCompra}=lines[idx],l=pricing.lines[idx];
+          items.push({productoId:s.id,nombre:String(p.nombre||''),cantidad:qty,precioUnitario:l.unitPrice,costoUnitario:precioCompra,subtotal:l.subtotal,
+            descuentoPorcentaje:l.applied?l.percent:0,descuentoMontoUnitario:l.applied?l.amount:0,descuentoMinimo:l.applied?l.minQty:1,descuentoMonto:l.discount,subtotalNeto:l.total});
+          costo+=precioCompra*qty;
+        }
+        // Ancla de autorización: si la promoción del empleado supera 20%,
+        // las reglas pueden contrastar al menos una línea aprobada con el catálogo.
+        const promoAutorizacionIndice=pricing.lines.findIndex(l=>l.applied&&toCents(l.discount)*5>toCents(l.subtotal));
+        costo=+costo.toFixed(2);
+        // Solo después de verificar precios y descuentos se preparan las escrituras.
+        for(const {p,qty,s,stock} of lines){
           tx.update(s.ref,{stock:stock-qty});
           const t=limaParts();
           tx.set(db.collection('movements').doc(),{...t,jornadaId:jornada.id,cajaId:caja.id,productoId:s.id,productoNombre:String(p.nombre||''),tipo:'Venta',cantidad:qty,stockAnterior:stock,stockNuevo:stock-qty,usuarioId:u.id,motivo:`Venta ${saleRef.id}`});
         }
-        total=+total.toFixed(2);costo=+costo.toFixed(2);
-        const subtotal=total;
-        const descuentoTipo=discountInput?.type==='percent'?'percent':'amount';
-        const descuentoValor=requestedDiscount;
-        if(!Number.isFinite(descuentoValor)||descuentoValor<0||(descuentoTipo==='percent'&&descuentoValor>100))throw Error('Descuento inválido');
-        const descuentoMonto=+(descuentoTipo==='percent'?subtotal*descuentoValor/100:descuentoValor).toFixed(2);
-        if(descuentoMonto>subtotal)throw Error('El descuento supera el subtotal');
-        if(subtotal>0&&descuentoMonto/subtotal>0.2000001&&u.role!=='admin')throw Error('Descuentos superiores al 20% requieren administrador');
-        total=+(subtotal-descuentoMonto).toFixed(2);
-        if(!Number.isFinite(total)||total<=0)throw Error('El total de la venta debe ser mayor a S/ 0.00');
         if(split){
           const paymentTotal=+requestedPayments.reduce((a,p)=>a+Number(p.monto||0),0).toFixed(2);
           if(Math.abs(paymentTotal-total)>0.009)throw Error(`Las dos partes deben sumar exactamente ${total.toFixed(2)}`);
@@ -733,13 +866,13 @@ const Store = (() => {
           savedPayments=[{metodo:requestedPayments[0].metodo,monto:total}];
           savedMethod=requestedPayments[0].metodo;
         }
-        const t=limaParts();
-        tx.set(saleRef,{...t,numero:`V-${saleRef.id.slice(0,6).toUpperCase()}`,empleadoId:u.id,empleadoNombre:`${u.nombres} ${u.apellidos}`.trim(),cajaId:caja.id,jornadaId:jornada.id,items,subtotal,descuentoTipo,descuentoValor,descuentoMonto,total,costoTotal:costo,metodoPago:savedMethod,pagos:savedPayments,estado:'Completada',createdAt:firebase.firestore.FieldValue.serverTimestamp()});
+        savedQuote=q;const t=limaParts();
+        tx.set(saleRef,{...t,numero:`V-${saleRef.id.slice(0,6).toUpperCase()}`,empleadoId:u.id,empleadoNombre:`${u.nombres} ${u.apellidos}`.trim(),cajaId:caja.id,jornadaId:jornada.id,items,subtotal,descuentoTipo,descuentoValor,descuentoMonto,descuentoProductoMonto,descuentoManualMonto,descuentoManualTipo,descuentoManualValor,...(u.role!=='admin'&&toCents(descuentoMonto)*5>toCents(subtotal)?{promoAutorizacionIndice}:{}),total,costoTotal:costo,metodoPago:savedMethod,pagos:savedPayments,estado:'Completada',createdAt:firebase.firestore.FieldValue.serverTimestamp()});
       });
       trackUsage('reads',state.cart.length);trackUsage('writes',1+state.cart.length*2);
       delete loadedAt[`cashSales:${caja.id}`];delete loadedAt[`journeySalesAdmin:${jornada.id}`];
       state.cart=[];await safeAudit('VENTA',`${saleRef.id} · ${savedPayments.map(p=>`${p.metodo} S/${p.monto.toFixed(2)}`).join(' + ')}`);
-      return{ok:true,sale:{id:saleRef.id,numero:`V-${saleRef.id.slice(0,6).toUpperCase()}`,metodoPago:savedMethod,pagos:savedPayments}};
+      return{ok:true,sale:{id:saleRef.id,numero:`V-${saleRef.id.slice(0,6).toUpperCase()}`,metodoPago:savedMethod,pagos:savedPayments,subtotal:savedQuote?.subtotal,descuentoMonto:savedQuote?.discount,descuentoProductoMonto:savedQuote?.autoDiscount,total:savedQuote?.total}};
     }catch(e){return{ok:false,error:e.message||'No se pudo registrar la venta'}}
   }
   async function cancelSale(id,motivo='Sin motivo'){
@@ -1199,5 +1332,5 @@ const Store = (() => {
     return {ok:true,counts,deleted,employeeProfilesDeleted:counts.users||0};
   }
 
-  return {state,load,login,logout,canApplyDiscount,refreshDiscountPolicy,setEmployeeDiscounts:(...a)=>guarded('discount-policy',()=>setEmployeeDiscounts(...a)),getCategory,getProduct,getUser,stockStatus,lowStockProducts,addUser:(...a)=>guarded('addUser',()=>addUser(...a)),updateUser:(...a)=>guarded('updateUser:'+a[0],()=>updateUser(...a)),sendPasswordReset:(...a)=>guarded('resetPassword:'+a[0],()=>sendPasswordReset(...a)),deleteUser:(...a)=>guarded('deleteUser:'+a[0],()=>deleteUser(...a)),addCategory:(...a)=>guarded('addCategory',()=>addCategory(...a)),updateCategory:(...a)=>guarded('updateCategory:'+a[0],()=>updateCategory(...a)),deleteCategory:(...a)=>guarded('deleteCategory:'+a[0],()=>deleteCategory(...a)),addProduct:(...a)=>guarded('addProduct',()=>addProduct(...a)),updateProduct:(...a)=>guarded('updateProduct:'+a[0],()=>updateProduct(...a)),deleteProduct:(...a)=>guarded('deleteProduct:'+a[0],()=>deleteProduct(...a)),addMovement:(...a)=>guarded('movement:'+a[0]?.productoId,()=>addMovement(...a)),addToCart,updateCartQty,removeFromCart,clearCart,getCartTotal,confirmSale:(...a)=>guarded('sale',()=>confirmSale(...a)),cancelSale:(...a)=>guarded('cancelSale:'+a[0],()=>cancelSale(...a)),addExpense:(...a)=>guarded('expense',()=>addExpense(...a)),today,salesToday,expensesToday,totalSales,totalExpenses,openCash:(...a)=>guarded('openCash',()=>openCash(...a)),closeCash:(...a)=>guarded('closeCash',()=>closeCash(...a)),preparePage,refreshDailyContext,loadSalesForDate,loadSalesForRange,loadSalesForCash,loadExpensesForRange,loadMovementsForRange,loadJourneyHistory,loadExpensesForJourney,loadMovementsForJourney,loadCashMovementsForJourney,loadJourneyDetail,daysAgo,getSalePayments,paymentTotals,salePaymentLabel,getOpenJourney,getOpenCash,journeyDurationMinutes,journeyNumber,addCashMovement:(...a)=>guarded('cashMovement',()=>addCashMovement(...a)),updateExpense:(...a)=>guarded('updateExpense:'+a[0],()=>updateExpense(...a)),deleteExpense:(...a)=>guarded('deleteExpense:'+a[0],()=>deleteExpense(...a)),verifyResetPassword:(...a)=>guarded('verifyResetPassword',()=>verifyResetPassword(...a)),cancelResetAuthorization,resetSystem:(...a)=>guarded('resetSystem',()=>resetSystem(...a)),audit};
+  return {state,load,login,logout,canApplyDiscount,refreshDiscountPolicy,setEmployeeDiscounts:(...a)=>guarded('discount-policy',()=>setEmployeeDiscounts(...a)),setProductPromotionActive:(id,enabled)=>guarded('product-promo:'+id,()=>setProductPromotionActive(id,enabled)),getCategory,getProduct,getUser,stockStatus,lowStockProducts,addUser:(...a)=>guarded('addUser',()=>addUser(...a)),updateUser:(...a)=>guarded('updateUser:'+a[0],()=>updateUser(...a)),sendPasswordReset:(...a)=>guarded('resetPassword:'+a[0],()=>sendPasswordReset(...a)),deleteUser:(...a)=>guarded('deleteUser:'+a[0],()=>deleteUser(...a)),addCategory:(...a)=>guarded('addCategory',()=>addCategory(...a)),updateCategory:(...a)=>guarded('updateCategory:'+a[0],()=>updateCategory(...a)),deleteCategory:(...a)=>guarded('deleteCategory:'+a[0],()=>deleteCategory(...a)),addProduct:(...a)=>guarded('addProduct',()=>addProduct(...a)),updateProduct:(...a)=>guarded('updateProduct:'+a[0],()=>updateProduct(...a)),deleteProduct:(...a)=>guarded('deleteProduct:'+a[0],()=>deleteProduct(...a)),addMovement:(...a)=>guarded('movement:'+a[0]?.productoId,()=>addMovement(...a)),addToCart,updateCartQty,removeFromCart,clearCart,getCartTotal,getCartPricing,getSaleQuote,priceProductLine,productPromotion,normalizePromotion,confirmSale:(...a)=>guarded('sale',()=>confirmSale(...a)),cancelSale:(...a)=>guarded('cancelSale:'+a[0],()=>cancelSale(...a)),addExpense:(...a)=>guarded('expense',()=>addExpense(...a)),today,salesToday,expensesToday,totalSales,totalExpenses,openCash:(...a)=>guarded('openCash',()=>openCash(...a)),closeCash:(...a)=>guarded('closeCash',()=>closeCash(...a)),preparePage,refreshDailyContext,loadSalesForDate,loadSalesForRange,loadSalesForCash,loadExpensesForRange,loadMovementsForRange,loadJourneyHistory,loadExpensesForJourney,loadMovementsForJourney,loadCashMovementsForJourney,loadJourneyDetail,daysAgo,getSalePayments,paymentTotals,salePaymentLabel,getOpenJourney,getOpenCash,journeyDurationMinutes,journeyNumber,addCashMovement:(...a)=>guarded('cashMovement',()=>addCashMovement(...a)),updateExpense:(...a)=>guarded('updateExpense:'+a[0],()=>updateExpense(...a)),deleteExpense:(...a)=>guarded('deleteExpense:'+a[0],()=>deleteExpense(...a)),verifyResetPassword:(...a)=>guarded('verifyResetPassword',()=>verifyResetPassword(...a)),cancelResetAuthorization,resetSystem:(...a)=>guarded('resetSystem',()=>resetSystem(...a)),audit};
 })();

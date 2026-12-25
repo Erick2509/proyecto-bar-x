@@ -6,7 +6,7 @@ const checks=[
  ['lectura servidor',store.includes("source.get({source:'server'})")],
  ['consulta estricta al cerrar caja',store.includes('serverOnly:force')],
  ['deduplicación de descargas',store.includes('pendingFetches.has(pendingKey)')],
- ['propagación de errores por fecha',store.includes('if(!result.ok)return result;')],
+ ['propagación de errores por fecha',store.includes('return error||{ok:true,cached:allCached}')],
  ['bloqueo de caja validado',store.includes("lockSnap.data().estado!=='Abierta'")],
  ['archivo de gastos editados',store.includes("collection('expenseRevisions')")],
  ['archivo de gastos eliminados',store.includes("collection('deletedExpenses')")],

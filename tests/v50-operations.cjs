@@ -44,7 +44,7 @@ const defer=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {pro
  navigator.onLine=true;Modal.close();
  // UI de permiso y descuento: los empleados sin permiso no conservan un descuento pendiente.
  let permission=true,admin=false;
- ctx.Store={state:{discountPolicy:{known:true,enabled:true}},canApplyDiscount:()=>admin||permission,getCartTotal:()=>100};
+ ctx.Store={state:{discountPolicy:{known:true,enabled:true}},canApplyDiscount:()=>admin||permission,getCartTotal:()=>100,getSaleQuote:(type,value)=>({type,value,subtotal:100,autoDiscount:0,manualDiscount:value,discount:value,total:100-value,valid:value>=0&&value<100,adminRequired:value>20})};
  ctx.Auth={isAdmin:()=>admin};ctx.Router={};
  vm.runInContext(fs.readFileSync(__dirname+'/../pages.js','utf8')+'\nthis.Pages=Pages;',ctx);
  const P=ctx.Pages;

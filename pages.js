@@ -484,14 +484,14 @@ const Pages = {
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th></th><th>Producto</th><th>Categoría</th><th>Precio</th><th>Stock</th><th>Estado stock</th><th>Estado</th><th>Acciones</th></tr>
+            <tr><th></th><th>Producto</th><th>Categoría</th><th>Precio</th><th>Promoción</th><th>Stock</th><th>Estado stock</th><th>Estado</th><th>Acciones</th></tr>
           </thead>
           <tbody id="prod-tbody">
             ${products.map(p => Components.productRow(p, `
               <button class="btn btn-sm btn-primary" onclick="Pages.openAddStockForm('${p.id}')">+ Stock</button>
               <button class="btn btn-sm btn-secondary" onclick="Pages.openProductoForm('${p.id}')">Editar</button>
               <button class="btn btn-sm btn-danger" onclick="Pages.deleteProducto('${p.id}')">Eliminar</button>
-            `)).join('') || `<tr><td colspan="10">${Components.empty('📦', 'No hay productos registrados')}</td></tr>`}
+            `)).join('') || `<tr><td colspan="9">${Components.empty('📦', 'No hay productos registrados')}</td></tr>`}
           </tbody>
         </table>
       </div>
@@ -524,7 +524,7 @@ const Pages = {
         <button class="btn btn-sm btn-primary" onclick="Pages.openAddStockForm('${p.id}')">+ Stock</button>
               <button class="btn btn-sm btn-secondary" onclick="Pages.openProductoForm('${p.id}')">Editar</button>
         <button class="btn btn-sm btn-danger" onclick="Pages.deleteProducto('${p.id}')">Eliminar</button>
-      `)).join('') || `<tr><td colspan="8">${Components.empty('📦', 'Sin resultados')}</td></tr>`;
+      `)).join('') || `<tr><td colspan="9">${Components.empty('📦', 'Sin resultados')}</td></tr>`;
     }
     if (cards) {
       cards.innerHTML = filtered.map(p => Components.mobileProductCard(p, `
@@ -630,7 +630,9 @@ const Pages = {
     document.getElementById('prod-icon-empty')?.classList.toggle('hidden', totalVisible !== 0);
   },
   openProductoForm(id) {
+    if(!Auth.isAdmin())return Toast.show('Solo el administrador puede editar productos','error');
     const p = id ? Store.getProduct(id) : null;
+    const promo=Store.productPromotion(p);
     const cats = Store.state.categories.filter(c => c.estado === 'Activo');
     if (cats.length === 0) {
       Toast.show('Primero crea al menos una categoría', 'error');
@@ -656,29 +658,52 @@ const Pages = {
           <div class="form-row">
             <div class="form-group">
               <label>3. Precio de compra (S/) *</label>
-              <input type="number" name="precioCompra" step="0.01" min="0" required value="${p?.precioCompra ?? ''}" />
+              <input type="number" name="precioCompra" id="product-initial-cost" oninput="Pages.updateInitialStockPreview()" step="0.01" min="0" required value="${p?.precioCompra ?? ''}" />
             </div>
             <div class="form-group">
               <label>Precio de venta (S/) *</label>
-              <input type="number" name="precioVenta" step="0.01" min="0" required value="${p?.precioVenta ?? ''}" />
+              <input type="number" name="precioVenta" id="product-promo-price" oninput="Pages.updateProductPromoPreview()" step="0.01" min="0" required value="${p?.precioVenta ?? ''}" />
             </div>
           </div>
+          <fieldset class="product-promo-form">
+            <legend>🏷️ Descuento del producto (opcional)</legend>
+            <label class="promo-form-switch" for="product-promo-active"><span><strong>Activar promoción</strong><small id="product-promo-state">${promo.enabled?'Activada':'Desactivada'}</small></span><input type="checkbox" role="switch" id="product-promo-active" ${promo.enabled?'checked':''} onchange="Pages.updateProductPromoPreview()" /></label>
+            <div class="form-group"><label for="product-promo-type">Tipo de descuento</label>
+              <select id="product-promo-type" name="tipoPromocion" onchange="Pages.updateProductPromoPreview()">
+                <option value="percent" ${promo.type==='percent'?'selected':''}>Porcentaje (%)</option>
+                <option value="amount" ${promo.type==='amount'?'selected':''}>Monto fijo por unidad (S/)</option>
+              </select>
+            </div>
+            <div class="form-row">
+              <div id="product-promo-percent-group" class="form-group ${promo.type==='amount'?'hidden':''}"><label for="product-promo-percent">Descuento (%)</label><input id="product-promo-percent" name="descuentoPorcentaje" type="number" step="0.01" min="0" max="99.99" placeholder="Ej. 30"  value="${promo.percent||''}" oninput="Pages.updateProductPromoPreview()" /></div>
+              <div id="product-promo-amount-group" class="form-group ${promo.type==='percent'?'hidden':''}"><label for="product-promo-amount">Descuento por unidad (S/)</label><input id="product-promo-amount" name="descuentoMontoUnitario" type="number" step="0.01" min="0" placeholder="Ej. 0.40" value="${promo.amount||''}" oninput="Pages.updateProductPromoPreview()" /></div>
+              <div class="form-group"><label for="product-promo-min">Desde cuántas unidades</label><input id="product-promo-min" name="descuentoMinimo" type="number" step="1" min="1" max="1000000" placeholder="Ej. 6" value="${promo.minQty>1?promo.minQty:''}" oninput="Pages.updateProductPromoPreview()" /></div>
+            </div>
+            <div id="product-promo-preview" class="promo-preview" role="status" aria-live="polite"></div>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="Pages.clearProductPromo()">Quitar descuento</button>
+            <small>Configura el monto o porcentaje y activa el interruptor para ofrecerlo. Puedes desactivar sin perder la configuración. Si no indicas una cantidad mínima, se aplica desde 1 unidad. Los empleados solo la reciben cuando también está activo el permiso global.</small>
+          </fieldset>
           ${!p ? `
           <div class="form-row">
             <div class="form-group">
               <label>4. Stock inicial *</label>
-              <input type="number" name="stock" min="0" required value="0" />
+              <input type="number" name="stock" id="product-initial-stock" min="0" step="1" oninput="Pages.updateInitialStockPreview()" required value="0" />
             </div>
             <div class="form-group">
               <label>Stock mínimo *</label>
               <input type="number" name="stockMinimo" min="0" required value="5" />
             </div>
+          </div>
+          <div id="initial-stock-choice" class="stock-choice hidden">
+            <label for="initial-stock-mode">¿Cómo registrar el stock inicial?</label>
+            <select id="initial-stock-mode" name="registrarGasto" onchange="Pages.updateInitialStockPreview()"><option value="con">Con gasto · registrar compra</option><option value="sin">Sin gasto · solo inventario</option></select>
+            <div id="initial-stock-preview" class="promo-preview" role="status" aria-live="polite"></div>
           </div>` : `
           <div class="form-group">
             <label>4. Stock mínimo *</label>
             <input type="number" name="stockMinimo" min="0" required value="${p.stockMinimo}" />
           </div>
-          <p style="font-size:0.8rem;color:var(--text-muted);margin-bottom:1rem">Stock actual: <strong>${p.stock}</strong>. Para agregar unidades usa el botón <strong>+ Stock</strong> en Inventario; la compra generará automáticamente su gasto.</p>
+          <p style="font-size:0.8rem;color:var(--text-muted);margin-bottom:1rem">Stock actual: <strong>${p.stock}</strong>. Para agregar unidades usa el botón <strong>+ Stock</strong> en Inventario; podrás elegir si se genera o no un gasto.</p>
           `}
           <div class="form-group">
             <label>5. Descripción (opcional)</label>
@@ -703,11 +728,47 @@ const Pages = {
         <button class="btn btn-primary" onclick="Pages.saveProducto('${id || ''}')">Guardar</button>
       </div>
     `);
+    this.updateProductPromoPreview();
+    this.updateInitialStockPreview();
+  },
+  updateProductPromoPreview() {
+    const el=document.getElementById('product-promo-preview');if(!el)return;
+    const type=document.getElementById('product-promo-type')?.value||'percent',fixed=type==='amount';
+    const percent=document.getElementById('product-promo-percent'),amount=document.getElementById('product-promo-amount');
+    document.getElementById('product-promo-percent-group')?.classList.toggle('hidden',fixed);
+    document.getElementById('product-promo-amount-group')?.classList.toggle('hidden',!fixed);
+    if(percent)percent.disabled=fixed;if(amount)amount.disabled=!fixed;
+    const raw=document.getElementById('product-promo-price')?.value,price=Number(raw);
+    const switchEl=document.getElementById('product-promo-active'),active=switchEl?!!switchEl.checked:true;
+    const stateLabel=document.getElementById('product-promo-state');if(stateLabel)stateLabel.textContent=active?'Activada al guardar':'Desactivada';
+    if(amount){if(Number.isFinite(price)&&price>0)amount.max=Math.max(0,(Math.round(price*100)-1)/100).toFixed(2);else amount.removeAttribute?.('max');}
+    const v=Store.normalizePromotion(fixed?0:percent?.value,document.getElementById('product-promo-min')?.value,fixed?amount?.value:0,raw?price:undefined);
+    el.classList.toggle('is-bad',!v.ok);
+    if(!v.ok){el.textContent=v.error;return;}
+    if(!v.value){el.textContent=active&&switchEl?'Ingresa un monto o porcentaje para activar la promoción.':'Sin promoción. Se mantiene el precio normal.';return;}
+    const msg=`${active?'':'Desactivada · Si la activas: '}${fixed?Utils.formatMoney(v.amount)+' por unidad':v.percent+'%'} de descuento desde ${v.minQty} ${v.minQty===1?'unidad':'unidades'}.`;
+    if(!raw||!Number.isFinite(price)||price<=0){el.textContent=msg;return;}
+    const l=Store.priceProductLine({precioVenta:price,descuentoPorcentaje:v.percent,descuentoMontoUnitario:v.amount,descuentoMinimo:v.minQty,descuentoActivo:true},v.minQty,true);
+    el.textContent=`${msg} Ejemplo: ${Utils.formatMoney(l.subtotal)} → ${Utils.formatMoney(l.total)} (ahorro ${Utils.formatMoney(l.discount)}).`;
+  },
+  clearProductPromo(){
+    for(const id of ['product-promo-percent','product-promo-amount','product-promo-min']){const el=document.getElementById(id);if(el)el.value='';}
+    const active=document.getElementById('product-promo-active');if(active)active.checked=false;
+    this.updateProductPromoPreview();
+  },
+  updateInitialStockPreview(){
+    const box=document.getElementById('initial-stock-choice'),el=document.getElementById('initial-stock-preview');if(!box||!el)return;
+    const qty=Number(document.getElementById('product-initial-stock')?.value)||0,cost=Number(document.getElementById('product-initial-cost')?.value)||0;
+    box.classList.toggle('hidden',qty<=0);
+    const withExpense=document.getElementById('initial-stock-mode')?.value!=='sin';
+    el.textContent=qty<=0?'':withExpense?cost>0?`${qty} unidades · Gasto: ${Utils.formatMoney(qty*cost)}`:'Ingresa el costo de compra o selecciona Sin gasto.':`${qty} unidades · Sin afectar gastos.`;
   },
   async saveProducto(id) {
     const form = document.getElementById('prod-form');
     const fd = new FormData(form);
     const data = Object.fromEntries(fd.entries());
+    if(data.tipoPromocion==='amount')data.descuentoPorcentaje=0;else data.descuentoMontoUnitario=0;
+    data.descuentoActivo=!!document.getElementById('product-promo-active')?.checked;
     const errEl = document.getElementById('prod-form-error');
     errEl.classList.add('hidden');
 
@@ -724,48 +785,61 @@ const Pages = {
       return;
     }
     Modal.close();
-    Toast.show(id ? 'Producto actualizado' : 'Producto creado (movimiento y gasto generados si había stock)');
+    Toast.show(id?'Producto actualizado':res.gastoGenerado?'Producto creado · Stock y gasto registrados':Number(data.stock)>0?'Producto creado · Stock sin gasto':'Producto creado');
     Router.go('productos');
   },
+  toggleProductPromotion(id){
+    if(!Auth.isAdmin())return Toast.show('Solo el administrador puede gestionar promociones','error');
+    const p=Store.getProduct(id);if(!p)return Toast.show('Producto no encontrado','error');
+    const promo=Store.productPromotion(p);if(!promo.configured)return Toast.show('Primero configura un descuento en Editar producto','error');
+    const enabled=!promo.enabled;
+    const label=Components.promotionLabel(promo);
+    return confirmAction(enabled?`¿Activar ${label} para ${p.nombre}? Los empleados lo verán si el permiso global está activo.`:`¿Desactivar el descuento de ${p.nombre}? Se mantendrán el porcentaje o monto y la cantidad mínima guardados.`,async()=>{
+      const r=await Store.setProductPromotionActive(id,enabled);
+      if(r.ok){Modal.complete();Toast.show(enabled?'Promoción activada':'Promoción desactivada · Configuración conservada','success');if(Router.current==='productos')Router.go('productos',{preserveScroll:true});}
+      return r;
+    },{title:enabled?'Activar promoción':'Desactivar promoción',confirmText:enabled?'Activar':'Desactivar',danger:false,key:'product-promo:'+id,processingText:'Guardando estado de promoción…'});
+  },
   openAddStockForm(productoId) {
-    const p = Store.getProduct(productoId);
-    if (!p) return;
+    const p=Store.getProduct(productoId);if(!p)return;
     Modal.open(`
-      <div class="modal-header">
-        <h2>Agregar stock</h2>
-        <button class="btn-icon" onclick="Modal.close()">✕</button>
-      </div>
+      <div class="modal-header"><h2>Agregar stock</h2><button class="btn-icon" onclick="Modal.close()" aria-label="Cerrar">✕</button></div>
       <div class="modal-body">
-        <p style="margin-bottom:1rem"><strong>${Utils.escapeHtml(p.nombre)}</strong> · Stock actual: <strong>${p.stock}</strong></p>
-        <div class="form-group"><label>Cantidad a agregar *</label><input type="number" id="stock-add-qty" min="1" step="1" value="1" oninput="Pages.updateAddStockPreview()" /></div>
-        <div class="form-group"><label>Costo unitario de esta compra (S/) *</label><input type="number" id="stock-add-cost" min="0" step="0.01" value="${Number(p.precioCompra || 0).toFixed(2)}" oninput="Pages.updateAddStockPreview()" /><small class="text-muted">Este costo calcula el gasto de esta entrada, pero no cambia el precio de compra maestro guardado en Inventario.</small></div>
-        <div class="form-group"><label>Proveedor / observación (opcional)</label><input type="text" id="stock-add-note" placeholder="Ej. compra a proveedor" /></div>
-        <div class="card p-3"><small>Gasto que se registrará automáticamente</small><strong id="stock-add-preview" style="font-size:1.2rem;color:var(--amber)">${Utils.formatMoney(Number(p.precioCompra || 0))}</strong></div>
+        <p class="stock-current"><strong>${Utils.escapeHtml(p.nombre)}</strong> <span>Disponible: ${p.stock} unidades</span></p>
+        <div class="form-group"><label for="stock-add-qty">Cantidad a agregar *</label><input type="number" id="stock-add-qty" min="1" step="1" value="1" oninput="Pages.updateAddStockPreview()" /></div>
+        <div class="stock-choice form-group">
+          <label for="stock-add-mode">Tipo de ingreso</label>
+          <select id="stock-add-mode" onchange="Pages.updateAddStockPreview()"><option value="con" ${Number(p.precioCompra)>0?'selected':''}>Con gasto · registrar compra</option><option value="sin" ${Number(p.precioCompra)<=0?'selected':''}>Sin gasto · solo inventario</option></select>
+          <small id="stock-add-mode-help" class="ux-help"></small>
+        </div>
+        <div id="stock-add-cost-group" class="form-group"><label for="stock-add-cost">Costo unitario de esta compra (S/) *</label><input type="number" id="stock-add-cost" min="0.01" step="0.01" value="${Number(p.precioCompra||0).toFixed(2)}" oninput="Pages.updateAddStockPreview()" /><small class="text-muted">No altera el costo de compra maestro.</small></div>
+        <div class="form-group"><label for="stock-add-note">Proveedor / observación (opcional)</label><input type="text" id="stock-add-note" placeholder="Ej. compra a proveedor o reposición" /></div>
+        <div class="promo-preview stock-preview" role="status" aria-live="polite"><div><span>Stock después del ingreso</span><strong id="stock-add-new" data-stock="${Number(p.stock)}">${Number(p.stock)+1} und.</strong></div><div><span>Gasto a registrar</span><strong id="stock-add-preview">${Utils.formatMoney(Number(p.precioCompra||0))}</strong></div></div>
       </div>
-      <div class="modal-footer">
-        <button class="btn btn-secondary" onclick="Modal.close()">Cancelar</button>
-        <button class="btn btn-primary" onclick="Pages.saveAddStock('${productoId}')">Agregar stock y registrar gasto</button>
-      </div>`);
+      <div class="modal-footer"><button class="btn btn-secondary" onclick="Modal.close()">Cancelar</button><button id="stock-add-submit" class="btn btn-primary" onclick="Pages.saveAddStock('${productoId}')">Agregar stock</button></div>`);
+    this.updateAddStockPreview();
   },
   updateAddStockPreview() {
-    const qty = Number(document.getElementById('stock-add-qty')?.value) || 0;
-    const cost = Number(document.getElementById('stock-add-cost')?.value) || 0;
-    const el = document.getElementById('stock-add-preview');
-    if (el) el.textContent = Utils.formatMoney(qty * cost);
+    const qty=Number(document.getElementById('stock-add-qty')?.value)||0,cost=Number(document.getElementById('stock-add-cost')?.value)||0,withExpense=document.getElementById('stock-add-mode')?.value!=='sin';
+    const group=document.getElementById('stock-add-cost-group'),costInput=document.getElementById('stock-add-cost'),help=document.getElementById('stock-add-mode-help'),preview=document.getElementById('stock-add-preview'),next=document.getElementById('stock-add-new'),btn=document.getElementById('stock-add-submit');
+    group?.classList.toggle('hidden',!withExpense);if(costInput)costInput.disabled=!withExpense;
+    if(help)help.textContent=withExpense?'Se registrará el ingreso y un gasto por compra de stock.':'Aumenta el inventario sin crear gastos ni afectar los egresos.';
+    if(preview)preview.textContent=withExpense?Utils.formatMoney(Math.max(0,qty*cost)):'Sin gasto';
+    if(next)next.textContent=`${Number(next.getAttribute('data-stock')||0)+Math.max(0,qty)} und.`;
+    if(btn)btn.textContent=withExpense?'Agregar con gasto':'Agregar sin gasto';
   },
   async saveAddStock(productoId) {
-    const cantidad = Number(document.getElementById('stock-add-qty')?.value);
-    const costo = Number(document.getElementById('stock-add-cost')?.value);
-    const motivo = (document.getElementById('stock-add-note')?.value || '').trim() || 'Compra de stock';
-    if (!Number.isInteger(cantidad) || cantidad <= 0) return Toast.show('Ingresa una cantidad válida', 'error');
-    if (!Number.isFinite(costo) || costo <= 0) return Toast.show('El costo unitario debe ser mayor que 0 para registrar el gasto', 'error');
-    const p = Store.getProduct(productoId); const total = cantidad * costo;
-    return confirmAction(`Se agregarán ${cantidad} unidad(es) a ${p?.nombre || 'este producto'} y se registrará un gasto de ${Utils.formatMoney(total)}. ¿Confirmar?`, async () => {
-    const res = await Store.addMovement({ productoId, tipo:'Entrada', cantidad, costoUnitario:costo, motivo });
-    if (!res.ok) { Toast.show(res.error || 'No se pudo agregar stock', 'error'); return res; }
-    Modal.complete(); Toast.show('Stock agregado y gasto registrado', 'success'); Router.go('productos');
-    return res;
-    }, {title:'Confirmar ingreso de stock', confirmText:'Agregar stock', danger:false, key:'add-stock:'+productoId});
+    const cantidad=Number(document.getElementById('stock-add-qty')?.value),withExpense=document.getElementById('stock-add-mode')?.value!=='sin';
+    const costo=withExpense?Number(document.getElementById('stock-add-cost')?.value):0;
+    const motivo=(document.getElementById('stock-add-note')?.value||'').trim()||(withExpense?'Compra de stock':'Ingreso de stock sin gasto');
+    if(!Number.isSafeInteger(cantidad)||cantidad<=0)return Toast.show('Ingresa una cantidad válida','error');
+    if(withExpense&&(!Number.isFinite(costo)||costo<=0))return Toast.show('Ingresa el costo de compra o selecciona Sin gasto','error');
+    const p=Store.getProduct(productoId),total=cantidad*costo;
+    return confirmAction(`Se agregarán ${cantidad} unidad(es) a ${p?.nombre||'este producto'}. ${withExpense?'Gasto de compra: '+Utils.formatMoney(total):'Sin registrar ningún gasto.'} ¿Confirmar?`,async()=>{
+      const res=await Store.addMovement({productoId,tipo:'Entrada',cantidad,costoUnitario:costo,motivo,registrarGasto:withExpense});
+      if(!res.ok){Toast.show(res.error||'No se pudo agregar stock','error');return res;}
+      Modal.complete();Toast.show(res.gastoGenerado?'Stock agregado y gasto registrado':'Stock agregado sin gasto','success');Router.go('productos');return res;
+    },{title:'Confirmar entrada de inventario',confirmText:withExpense?'Agregar con gasto':'Agregar sin gasto',danger:false,key:'stock:'+productoId,processingText:'Actualizando inventario…'});
   },
   deleteProducto(id) {
     const p = Store.getProduct(id);
@@ -806,10 +880,11 @@ const Pages = {
           <input type="number" id="mov-cantidad" min="1" value="1" required oninput="Pages.updateMovPreview()" />
         </div>
         <div class="form-group"><label>Motivo / observación</label><input type="text" id="mov-motivo" placeholder="Ej. compra proveedor, botella rota..." /></div>
+        <div class="form-group" id="mov-mode-group"><label for="mov-stock-mode">Tipo de ingreso</label><select id="mov-stock-mode" onchange="Pages.toggleCostoField()"><option value="con" ${Number(p.precioCompra)>0?'selected':''}>Con gasto · registrar compra</option><option value="sin" ${Number(p.precioCompra)<=0?'selected':''}>Sin gasto · solo inventario</option></select></div>
         <div class="form-group" id="mov-costo-group">
           <label>Costo unitario (S/)</label>
           <input type="number" id="mov-costo" step="0.01" min="0" value="${p.precioCompra}" oninput="Pages.updateMovPreview()" />
-          <p style="font-size:0.78rem;color:var(--text-muted);margin-top:0.3rem">Si lo modificas, se actualizará el precio de compra del producto y se generará un gasto.</p>
+          <p style="font-size:0.78rem;color:var(--text-muted);margin-top:0.3rem">Este costo se usa solo para el gasto de esta entrada. No cambia el costo maestro.</p>
         </div>
         <div id="mov-preview" style="background:var(--bg-elevated);padding:0.85rem;border-radius:8px;margin-top:0.5rem;font-size:0.9rem">
           Vista previa del gasto: <strong id="mov-preview-amount" style="color:var(--amber)">S/ 0.00</strong>
@@ -820,42 +895,36 @@ const Pages = {
         <button class="btn btn-primary" onclick="Pages.saveMovimiento('${productoId}')">Confirmar</button>
       </div>
     `);
-    Pages.updateMovPreview();
+    Pages.toggleCostoField();
   },
   toggleCostoField() {
-    const tipo = document.getElementById('mov-tipo').value;
-    const group = document.getElementById('mov-costo-group');
-    const preview = document.getElementById('mov-preview');
-    if (tipo === 'Entrada') {
-      group.style.display = '';
-      preview.style.display = '';
-    } else {
-      group.style.display = 'none';
-      preview.style.display = 'none';
-    }
+    const entrada=document.getElementById('mov-tipo').value==='Entrada',withExpense=entrada&&document.getElementById('mov-stock-mode')?.value!=='sin';
+    const group=document.getElementById('mov-costo-group'),preview=document.getElementById('mov-preview'),mode=document.getElementById('mov-mode-group');
+    if(mode)mode.classList.toggle('hidden',!entrada);if(group)group.classList.toggle('hidden',!withExpense);if(preview)preview.classList.toggle('hidden',!entrada);
+    this.updateMovPreview();
   },
   updateMovPreview() {
-    const qty = Number(document.getElementById('mov-cantidad')?.value) || 0;
-    const costo = Number(document.getElementById('mov-costo')?.value) || 0;
-    const el = document.getElementById('mov-preview-amount');
-    if (el) el.textContent = Utils.formatMoney(qty * costo);
+    const qty=Number(document.getElementById('mov-cantidad')?.value)||0,costo=Number(document.getElementById('mov-costo')?.value)||0;
+    const el=document.getElementById('mov-preview-amount');
+    if(el)el.textContent=document.getElementById('mov-stock-mode')?.value==='sin'?'Sin gasto':Utils.formatMoney(qty*costo);
   },
   async saveMovimiento(productoId) {
     const tipo = document.getElementById('mov-tipo').value;
     const cantidad = Number(document.getElementById('mov-cantidad').value);
-    const costo = tipo === 'Entrada' ? Number(document.getElementById('mov-costo').value) : null;
+    const withExpense=tipo==='Entrada'&&document.getElementById('mov-stock-mode')?.value!=='sin';
+    const costo=withExpense?Number(document.getElementById('mov-costo').value):0;
     if (!Number.isInteger(cantidad) || cantidad <= 0) { Toast.show('Cantidad inválida', 'error'); return; }
-    if (tipo === 'Entrada' && (!Number.isFinite(costo) || costo < 0)) { Toast.show('Costo inválido', 'error'); return; }
+    if(withExpense&&(!Number.isFinite(costo)||costo<=0)){Toast.show('Ingresa el costo de compra o selecciona Sin gasto','error');return;}
     const motivo = document.getElementById('mov-motivo')?.value || '';
     const p = Store.getProduct(productoId);
-    return confirmAction(`${tipo}: ${cantidad} unidad(es) de ${p?.nombre || 'producto'}. ¿Confirmar movimiento?`, async () => {
-    const res = await Store.addMovement({ productoId, tipo, cantidad, costoUnitario: costo, motivo });
+    return confirmAction(`${tipo}: ${cantidad} unidad(es) de ${p?.nombre || 'producto'}.${tipo==='Entrada'?(withExpense?' Gasto: '+Utils.formatMoney(cantidad*costo):' Sin gasto.'):''} ¿Confirmar movimiento?`, async () => {
+    const res = await Store.addMovement({ productoId, tipo, cantidad, costoUnitario: costo, motivo, registrarGasto:withExpense });
     if (!res.ok) {
       Toast.show(res.error, 'error');
       return res;
     }
     Modal.complete();
-    Toast.show('Movimiento registrado' + (tipo === 'Entrada' && costo ? ' · Gasto generado' : ''));
+    Toast.show('Movimiento registrado' + (tipo==='Entrada'?(res.gastoGenerado?' · Gasto generado':' · Sin gasto'):''));
     Router.go('productos');
     return res;
     }, {title:'Confirmar movimiento', confirmText:'Registrar', danger: ['Salida','Merma','Ajuste -'].includes(tipo), key:'mov:'+productoId});
@@ -881,6 +950,7 @@ const Pages = {
         <label class="ux-date-filter">Desde<input type="date" id="mov-from" class="filter-select" value="${desde}" onchange="Pages.filterMovimientos(true)" /></label>
         <label class="ux-date-filter">Hasta<input type="date" id="mov-to" class="filter-select" value="${hasta}" onchange="Pages.filterMovimientos(true)" /></label>
       </div>
+      <div id="mov-filter-status" class="ux-help" role="status" aria-live="polite"></div>
       <div class="table-wrap">
         <table>
           <thead><tr><th>Fecha</th><th>Hora</th><th>Producto</th><th>Tipo</th><th>Cantidad</th><th>Stock ant.</th><th>Stock nuevo</th><th>Usuario</th></tr></thead>
@@ -898,7 +968,7 @@ const Pages = {
       return `<tr>
         <td data-label="Fecha">${Utils.formatDate(m.fecha)}</td><td data-label="Hora">${Utils.formatTime(m.hora)}</td>
         <td data-label="Producto">${Utils.escapeHtml(p?.nombre || m.productoNombre || '—')}</td>
-        <td data-label="Tipo"><span class="badge ${tipoBadge}">${Utils.escapeHtml(m.tipo || '—')}</span></td>
+        <td data-label="Tipo"><span class="badge ${tipoBadge}">${Utils.escapeHtml(m.tipo || '—')}</span>${m.tipo==='Entrada'&&typeof m.gastoGenerado==='boolean'?`<div class="promo-note">${m.gastoGenerado?'Con gasto: '+Utils.formatMoney(m.gastoMonto):'Sin gasto'}</div>`:''}</td>
         <td data-label="Cantidad">${Number(m.cantidad||0)}</td><td data-label="Stock ant.">${Number(m.stockAnterior||0)}</td>
         <td data-label="Stock nuevo"><strong>${Number(m.stockNuevo||0)}</strong></td><td data-label="Usuario">${Utils.escapeHtml(u ? u.nombres : '—')}</td>
       </tr>`;
@@ -911,7 +981,17 @@ const Pages = {
     const desde=document.getElementById('mov-from')?.value||Store.daysAgo(30);
     const hasta=document.getElementById('mov-to')?.value||Store.today();
     if(desde>hasta)return Toast.show('La fecha Desde no puede ser posterior a Hasta','error');
-    if(loadRange && Store.loadMovementsForRange) await Store.loadMovementsForRange(desde,hasta);
+    if(loadRange&&Store.loadMovementsForRange){
+      const seq=(this._movFilterSeq||0)+1;this._movFilterSeq=seq;
+      const status=document.getElementById('mov-filter-status');
+      if(status)status.textContent='Consultando movimientos del periodo…';
+      const result=await Store.loadMovementsForRange(desde,hasta);
+      if(seq!==this._movFilterSeq||Router.current!=='movimientos')return;
+      const current=document.getElementById('mov-filter-status');
+      if(current)current.textContent=result?.ok?'':'No se pudieron actualizar todos los movimientos. Reintenta el filtro.';
+      if(!result?.ok)Toast.show(result?.error||'Error al cargar movimientos','error');
+      return this.filterMovimientos(false);
+    }
     const list=[...Store.state.movements].filter(m=>{
       const name=(Store.getProduct(m.productoId)?.nombre||m.productoNombre||'').toLowerCase();
       return String(m.fecha||'')>=desde&&String(m.fecha||'')<=hasta&&this._journeyMatches(m,journeyId)&&(!type||m.tipo===type)&&(!q||name.includes(q)||String(m.motivo||'').toLowerCase().includes(q));
@@ -1057,8 +1137,6 @@ const Pages = {
   // ---------- VENTAS (Nueva venta) ----------
   ventas() {
     const products = Store.state.products.filter(p => p.estado === 'Activo');
-    const cart = Store.state.cart;
-    const total = Store.getCartTotal();
 
     return `
       <div class="page-header">
@@ -1074,39 +1152,30 @@ const Pages = {
           </div>
         </div>
         <div class="cart-panel" id="cart-panel">
-          <h3 style="margin-bottom:1rem;font-size:1.1rem">🛒 Carrito</h3>
-          <div id="cart-items">
-            ${cart.length === 0 ? '<p style="color:var(--text-muted);font-size:0.9rem;padding:1rem 0">El carrito está vacío</p>' :
-              cart.map(item => {
-                const p = Store.getProduct(item.productoId);
-                if (!p) return '';
-                return `
-                  <div class="cart-item">
-                    <div class="cart-item-info">
-                      <div class="cart-item-name">${Utils.escapeHtml(p.nombre)}</div>
-                      <div class="cart-item-price">${Utils.formatMoney(p.precioVenta)} c/u</div>
-                    </div>
-                    <div class="qty-controls">
-                      <button class="qty-btn" onclick="Pages.changeCartQty('${p.id}', -1)">−</button>
-                      <span style="min-width:1.5rem;text-align:center">${item.cantidad}</span>
-                      <button class="qty-btn" onclick="Pages.changeCartQty('${p.id}', 1)">+</button>
-                    </div>
-                    <div style="min-width:70px;text-align:right;color:var(--amber);font-weight:600">${Utils.formatMoney(p.precioVenta * item.cantidad)}</div>
-                    <button class="btn-icon" style="font-size:0.9rem" onclick="Pages.removeCartItem('${p.id}')" title="Quitar">🗑</button>
-                  </div>`;
-              }).join('')}
-          </div>
-          <div class="cart-total">
-            <span class="cart-total-label">Total</span>
-            <span class="cart-total-value">${Utils.formatMoney(total)}</span>
-          </div>
-          <button class="btn btn-amber btn-full ux-checkout-btn" 
-            ${cart.length === 0 ? 'disabled' : ''} onclick="Pages.openPago()">
-            Cobrar ${cart.length ? '· ' + Utils.formatMoney(total) : ''}
-          </button>
+          ${this._cartPanelContent()}
         </div>
       </div>
     `;
+  },
+  _cartPanelContent(){
+    const cart=Store.state.cart,pricing=Store.getCartPricing(),allowed=Store.canApplyDiscount();
+    return `
+      <h3 style="margin-bottom:1rem;font-size:1.1rem">🛒 Carrito</h3>
+      <div id="cart-items">
+        ${cart.length===0?'<p style="color:var(--text-muted);font-size:0.9rem;padding:1rem 0">El carrito está vacío</p>':cart.map(item=>{
+          const p=Store.getProduct(item.productoId);if(!p)return '';
+          const l=Store.priceProductLine(p,item.cantidad,allowed);
+          const label=l.type==='amount'?Utils.formatMoney(l.amount)+'/und.':l.percent+'%';
+          const note=l.applied?`<span class="promo-note">Ahorras ${Utils.formatMoney(l.discount)} · ${label}</span>`:allowed&&l.enabled&&l.value>0&&item.cantidad<l.minQty?`<span class="promo-note">Faltan ${l.minQty-item.cantidad} und. para ${label}</span>`:'';
+          return `<div class="cart-item"><div class="cart-item-info"><div class="cart-item-name">${Utils.escapeHtml(p.nombre)}</div><div class="cart-item-price">${Utils.formatMoney(p.precioVenta)} c/u</div>${note}</div>
+            <div class="qty-controls"><button class="qty-btn" onclick="Pages.changeCartQty('${p.id}', -1)">−</button><span style="min-width:1.5rem;text-align:center">${item.cantidad}</span><button class="qty-btn" onclick="Pages.changeCartQty('${p.id}', 1)">+</button></div>
+            <div class="promo-line-total">${l.applied?`<del>${Utils.formatMoney(l.subtotal)}</del>`:''}${Utils.formatMoney(l.total)}</div>
+            <button class="btn-icon" style="font-size:0.9rem" onclick="Pages.removeCartItem('${p.id}')" title="Quitar">🗑</button></div>`;
+        }).join('')}
+      </div>
+      ${pricing.autoDiscount>0?`<div class="promo-totals"><div><span>Subtotal</span><strong>${Utils.formatMoney(pricing.subtotal)}</strong></div><div class="promo-note"><span>Descuentos por producto</span><strong>−${Utils.formatMoney(pricing.autoDiscount)}</strong></div></div>`:''}
+      <div class="cart-total"><span class="cart-total-label">Total</span><span class="cart-total-value">${Utils.formatMoney(pricing.net)}</span></div>
+      <button class="btn btn-amber btn-full ux-checkout-btn" ${cart.length===0?'disabled':''} onclick="Pages.openPago()">Cobrar ${cart.length?'· '+Utils.formatMoney(pricing.net):''}</button>`;
   },
   _saleProductCard(p) {
     const disabled = p.stock <= 0;
@@ -1116,6 +1185,7 @@ const Pages = {
         <div class="pc-name">${Utils.escapeHtml(p.nombre)}</div>
         <div class="pc-cat">${Utils.escapeHtml(Store.getCategory(p.categoriaId)?.nombre || '')}</div>
         <div class="pc-price">${Utils.formatMoney(p.precioVenta)}</div>
+        ${Components.promotionBadge(p)}
         <div class="pc-stock">${disabled ? '<span class="badge badge-danger">AGOTADO</span>' : `Stock: ${p.stock}`}</div>
         <button class="btn btn-sm ${disabled ? 'btn-secondary' : 'btn-primary'}" ${disabled ? 'disabled' : ''} 
           onclick="event.stopPropagation();Pages.addProductToCart('${p.id}')">
@@ -1169,8 +1239,9 @@ const Pages = {
     }
   },
   openPago() {
-    const total = Store.getCartTotal();
+    const total = Store.getCartPricing().net;
     if (Store.state.cart.length === 0) return;
+    this._paymentQuote=null;
     const u = Auth.currentUser();
     const cajaAbierta = Store.state.cashSessions.find(c => c.usuarioId === u.id && c.estado === 'Abierta');
     if (!cajaAbierta) {
@@ -1183,6 +1254,8 @@ const Pages = {
       <div class="modal-body">
         <p style="text-align:center;margin-bottom:0.5rem;color:var(--text-secondary)">Total a cobrar</p>
         <p id="pay-final-total" style="text-align:center;font-family:var(--font-serif);font-size:2rem;color:var(--amber);margin-bottom:1.25rem">${Utils.formatMoney(total)}</p>
+        <div id="pay-auto-discount" class="promo-preview hidden" role="status" aria-live="polite"></div>
+        <div id="pay-price-change" class="operation-status is-info hidden" role="status" aria-live="polite"></div>
         <div id="single-pay-area">
           <p style="font-size:0.85rem;color:var(--text-secondary);margin-bottom:0.5rem">Método de pago</p>
           <div class="pay-methods">
@@ -1207,14 +1280,14 @@ const Pages = {
         </div>
         <div id="sale-discount-unavailable" class="operation-status is-info ${Store.canApplyDiscount()?'hidden':''}" role="status" aria-live="polite"></div>
         <div id="sale-discount-box" class="ux-discount-box ${Store.canApplyDiscount()?'':'hidden'}">
-          <h3>🏷️ Aplicar descuento</h3>
+          <h3>🏷️ Descuento adicional (opcional)</h3>
           <div class="ux-split-row">
             <div class="form-group"><label>Tipo</label><select id="sale-discount-type" onchange="Pages.updateSaleDiscount()"><option value="amount">Soles (S/)</option><option value="percent">Porcentaje (%)</option></select></div>
             <div class="form-group"><label>Descuento</label><input id="sale-discount-value" type="number" min="0" step="0.01" value="0" oninput="Pages.updateSaleDiscount()" /></div>
           </div>
           <div class="ux-discount-summary" id="sale-discount-summary">Subtotal: ${Utils.formatMoney(total)} · Descuento: S/ 0.00 · Total: ${Utils.formatMoney(total)}</div>
           <div class="ux-discount-error" id="sale-discount-error" role="alert" aria-live="polite"></div>
-          <small>Descuentos mayores al 20% requieren administrador. Se guardarán en la venta y sus reportes.</small>
+          <small id="sale-manual-limit">Las promociones autorizadas pueden superar el 20%. El descuento adicional del empleado solo completa el 20% del subtotal.</small>
         </div>
       </div>
       <div class="modal-footer"><button class="btn btn-secondary" onclick="Modal.close()">Cancelar</button><button class="btn btn-amber" id="btn-confirm-pay" onclick="Pages.confirmPago()">💳 Confirmar pago</button></div>
@@ -1233,29 +1306,34 @@ const Pages = {
     if(enabling)this.updateSplitPayment();
   },
   readSaleDiscount() {
-    const subtotal=+Store.getCartTotal().toFixed(2);
     const type=document.getElementById('sale-discount-type')?.value||'amount';
     const raw=Store.canApplyDiscount()?Number(document.getElementById('sale-discount-value')?.value||0):0;
-    const valid=Number.isFinite(raw)&&raw>=0&&((type==='percent'&&raw<=100)||(type==='amount'&&raw<=subtotal));
-    const cents=valid?Math.round((type==='percent'?subtotal*raw/100:raw)*100):0;
-    const discount=Math.min(subtotal,cents/100);
-    const total=+(subtotal-discount).toFixed(2);
-    return {type,value:raw,subtotal,discount,total,valid:valid&&total>0,adminRequired:subtotal>0&&discount/subtotal>0.2000001};
+    return Store.getSaleQuote(type,raw);
   },
   updateSaleDiscount() {
     const d=this.readSaleDiscount();
     const output=document.getElementById('sale-discount-summary'),error=document.getElementById('sale-discount-error'),amount=document.getElementById('pay-final-total'),btn=document.getElementById('btn-confirm-pay');
-    if(output)output.textContent=`Subtotal: ${Utils.formatMoney(d.subtotal)} · Descuento: -${Utils.formatMoney(d.discount)} · Total: ${Utils.formatMoney(d.total)}`;
+    const auto=document.getElementById('pay-auto-discount');
+    if(auto){auto.classList.toggle('hidden',!(d.autoDiscount>0));auto.textContent=d.autoDiscount>0?`Promociones aplicadas: −${Utils.formatMoney(d.autoDiscount)} (subtotal ${Utils.formatMoney(d.subtotal)})`:'';}
+    if(output)output.textContent=`Subtotal: ${Utils.formatMoney(d.subtotal)} · Promociones: −${Utils.formatMoney(d.autoDiscount)} · Adicional: −${Utils.formatMoney(d.manualDiscount)} · Total: ${Utils.formatMoney(d.total)}`;
+    const limitHint=document.getElementById('sale-manual-limit'),manualValue=document.getElementById('sale-discount-value'),manualType=document.getElementById('sale-discount-type');
+    if(limitHint){
+      limitHint.textContent=Auth.isAdmin()?'Puedes aplicar un descuento adicional manteniendo un importe final positivo.':d.manualLimit>0?`Puedes agregar hasta ${Utils.formatMoney(d.manualLimit)} de descuento adicional, si lo necesitas.`:'La promoción autorizada se mantiene. No queda margen para descuento adicional manual del empleado.';
+    }
+    if(!Auth.isAdmin()&&Number.isFinite(d.manualLimit)&&Store.canApplyDiscount()&&manualValue){
+      if(manualType?.value==='amount')manualValue.max=d.manualLimit.toFixed(2);
+      else manualValue.max=String(d.net>0?Math.min(100,d.manualLimit/d.net*100):0);
+      const noExtra=d.manualLimit<=0&&Number(manualValue.value||0)===0;
+      manualValue.disabled=noExtra;if(manualType)manualType.disabled=noExtra;
+    }else if(Auth.isAdmin()&&manualValue){manualValue.removeAttribute?.('max');manualValue.disabled=false;if(manualType)manualType.disabled=false;}
+    this._paymentQuote=d;
     if(amount)amount.textContent=Utils.formatMoney(d.total);
-    const message=!d.valid?'El descuento debe ser válido y el importe final mayor que cero.':d.adminRequired&&!Auth.isAdmin()?'Descuentos superiores al 20%: solicita al administrador que realice la venta.':'';
+    const message=!d.valid?'El descuento debe ser válido y el importe final mayor que cero.':d.adminRequired&&!Auth.isAdmin()?'El descuento adicional supera el límite permitido. Mantén la promoción autorizada o solicita al administrador.':'';
     if(error)error.textContent=message;
     if(btn)btn.disabled=!!message;
-    const split=document.getElementById('split-pay-area');
-    if(split&&!split.classList.contains('hidden')){
-      const first=document.getElementById('split-amount-1');
-      if(first){first.max=d.total.toFixed(2);if(Number(first.value)>=d.total)first.value=(d.total/2).toFixed(2);}
-      this.updateSplitPayment();
-    }
+    const first=document.getElementById('split-amount-1');
+    if(first){first.max=d.total.toFixed(2);if(Number(first.value)>=d.total)first.value=(d.total/2).toFixed(2);}
+    this.updateSplitPayment();
     return !message;
   },
   updateSplitPayment() {
@@ -1277,17 +1355,17 @@ const Pages = {
       if(!this.updateSplitPayment())return Toast.show('Revisa los métodos y montos del pago por separado','error');
       const p1={metodo:document.getElementById('split-method-1').value,monto:+Number(document.getElementById('split-amount-1').value).toFixed(2)};
       const p2={metodo:document.getElementById('split-method-2').value,monto:+Number(document.getElementById('split-amount-2').value).toFixed(2)};
-      return confirmAction(`Subtotal ${Utils.formatMoney(discount.subtotal)} · Descuento -${Utils.formatMoney(discount.discount)} · Total ${Utils.formatMoney(total)}. Cobrar en 2 partes: ${p1.metodo} ${Utils.formatMoney(p1.monto)} + ${p2.metodo} ${Utils.formatMoney(p2.monto)}. ¿Confirmar venta?`,async()=>Pages._confirmPagoNow([p1,p2],discount),{title:'Confirmar pago por separado',confirmText:'Cobrar',danger:false,key:'venta',processingText:'Registrando venta y actualizando stock…'});
+      return confirmAction(`Subtotal ${Utils.formatMoney(discount.subtotal)} · Promociones -${Utils.formatMoney(discount.autoDiscount)} · Adicional -${Utils.formatMoney(discount.manualDiscount)} · Total ${Utils.formatMoney(total)}. Cobrar en 2 partes: ${p1.metodo} ${Utils.formatMoney(p1.monto)} + ${p2.metodo} ${Utils.formatMoney(p2.monto)}. ¿Confirmar venta?`,async()=>Pages._confirmPagoNow([p1,p2],discount),{title:'Confirmar pago por separado',confirmText:'Cobrar',danger:false,key:'venta',processingText:'Registrando venta y actualizando stock…'});
     }
     const selected=document.querySelector('.pay-method.selected'),method=selected?.getAttribute('data-method')||'Efectivo';
-    confirmAction(`Subtotal ${Utils.formatMoney(discount.subtotal)} · Descuento -${Utils.formatMoney(discount.discount)} · Total a cobrar ${Utils.formatMoney(total)} mediante ${method}. ¿Confirmar venta?`,async()=>Pages._confirmPagoNow(method,discount),{title:'Confirmar venta',confirmText:'Cobrar',danger:false,key:'venta',processingText:'Registrando venta y actualizando stock…'});
+    confirmAction(`Subtotal ${Utils.formatMoney(discount.subtotal)} · Promociones -${Utils.formatMoney(discount.autoDiscount)} · Adicional -${Utils.formatMoney(discount.manualDiscount)} · Total a cobrar ${Utils.formatMoney(total)} mediante ${method}. ¿Confirmar venta?`,async()=>Pages._confirmPagoNow(method,discount),{title:'Confirmar venta',confirmText:'Cobrar',danger:false,key:'venta',processingText:'Registrando venta y actualizando stock…'});
   },
   async _confirmPagoNow(paymentInput,discount) {
     const res = await Store.confirmSale(paymentInput,discount);
-    if (!res.ok) { Toast.show(res.error, 'error'); return /descuentos para empleados están desactivados/i.test(res.error||'')?{...res,retryable:false}:res; }
+    if (!res.ok) { Toast.show(res.error, 'error'); return /descuentos para empleados están desactivados|precio o descuento cambió/i.test(res.error||'')?{...res,retryable:false}:res; }
     SetupGuide.mark('saleDone');Modal.complete();App.updateCartBadge();
     const s=res.sale;
-    Modal.open(`<div class="modal-body"><div class="sale-success"><div class="ss-icon">✅</div><h2>¡Venta registrada!</h2><p class="ss-meta">N° ${Utils.escapeHtml(s.numero||s.id)}</p><div class="ss-total">Venta guardada correctamente</div><p class="ss-meta">Pago: ${Utils.escapeHtml(Store.salePaymentLabel(s))}</p><div style="display:flex;gap:0.75rem;justify-content:center;flex-wrap:wrap;margin-top:1.5rem"><button class="btn btn-primary" onclick="Modal.close();Router.go('ventas')">🛒 Nueva venta</button><button class="btn btn-secondary" onclick="Modal.close();Router.go('historial')">🧾 Ver historial</button></div></div></div>`);
+    Modal.open(`<div class="modal-body"><div class="sale-success"><div class="ss-icon">✅</div><h2>¡Venta registrada!</h2><p class="ss-meta">N° ${Utils.escapeHtml(s.numero||s.id)}</p><div class="ss-total">${Utils.formatMoney(s.total)}</div>${s.descuentoMonto>0?`<p class="ss-meta">Ahorro: ${Utils.formatMoney(s.descuentoMonto)}</p>`: ''}<p class="ss-meta">Pago: ${Utils.escapeHtml(Store.salePaymentLabel(s))}</p><div style="display:flex;gap:0.75rem;justify-content:center;flex-wrap:wrap;margin-top:1.5rem"><button class="btn btn-primary" onclick="Modal.close();Router.go('ventas')">🛒 Nueva venta</button><button class="btn btn-secondary" onclick="Modal.close();Router.go('historial')">🧾 Ver historial</button></div></div></div>`);
     return res;
   },
 
@@ -1398,10 +1476,11 @@ const Pages = {
         <div class="detail-row"><span class="dr-label">Jornada</span><span class="dr-value">${Utils.escapeHtml((()=>{const j=Store.state.jornadas.find(x=>x.id===(s.jornadaId||s.cajaId));return j?.numero||Store.journeyNumber(s.jornadaId||s.cajaId)||'—'})())}</span></div>
         <div class="detail-row"><span class="dr-label">Subtotal</span><span class="dr-value">${Utils.formatMoney(s.subtotal??s.total)}</span></div>
         <div class="detail-row"><span class="dr-label">Descuento</span><span class="dr-value">-${Utils.formatMoney(s.descuentoMonto||0)}${s.descuentoTipo==='percent'?` (${Number(s.descuentoValor||0)}%)`:''}</span></div>
+        ${s.descuentoProductoMonto>0?`<div class="detail-row"><span class="dr-label">Promociones de productos</span><span class="dr-value">−${Utils.formatMoney(s.descuentoProductoMonto)}</span></div><div class="detail-row"><span class="dr-label">Descuento adicional</span><span class="dr-value">−${Utils.formatMoney(s.descuentoManualMonto||0)}</span></div>`:''}
         <div class="detail-row"><span class="dr-label">Pago</span><span class="dr-value">${Utils.escapeHtml(Store.salePaymentLabel(s))}</span></div>
         ${pagos.length>1?`<div class="ux-payment-detail">${pagos.map(p=>`<span>${Utils.escapeHtml(p.metodo)} <strong>${Utils.formatMoney(p.monto)}</strong></span>`).join('')}</div>`:''}
         <h4 style="margin:1.25rem 0 0.75rem;font-size:0.95rem">📦 Productos</h4>
-        <div class="table-wrap"><table><thead><tr><th>Producto</th><th>Cant.</th><th>P. unit.</th><th>Subtotal</th></tr></thead><tbody>${(Array.isArray(s.items)?s.items:[]).map(i=>`<tr><td data-label="Producto">${Utils.escapeHtml(Store.getProduct(i.productoId)?.nombre||i?.nombre||'—')}</td><td>${Number(i?.cantidad||0)}</td><td>${Utils.formatMoney(i?.precioUnitario)}</td><td style="color:var(--amber)">${Utils.formatMoney(i?.subtotal)}</td></tr>`).join('')}</tbody></table></div>
+        <div class="table-wrap"><table><thead><tr><th>Producto</th><th>Cant.</th><th>P. unit.</th><th>Subtotal</th></tr></thead><tbody>${(Array.isArray(s.items)?s.items:[]).map(i=>`<tr><td data-label="Producto">${Utils.escapeHtml(i?.nombre||Store.getProduct(i.productoId)?.nombre||'—')}</td><td>${Number(i?.cantidad||0)}</td><td>${Utils.formatMoney(i?.precioUnitario)}</td><td style="color:var(--amber)">${i?.descuentoMonto>0?`<del>${Utils.formatMoney(i.subtotal)}</del><div class="promo-note">−${Utils.formatMoney(i.descuentoMonto)} (${i.descuentoMontoUnitario>0?Utils.formatMoney(i.descuentoMontoUnitario)+'/und.':Number(i.descuentoPorcentaje||0)+'%'})</div>`: ''}${Utils.formatMoney(i?.subtotalNeto??i?.subtotal)}</td></tr>`).join('')}</tbody></table></div>
         <div style="text-align:right;margin-top:1rem;font-family:var(--font-serif);font-size:1.3rem;color:var(--amber)">Total cobrado: ${Utils.formatMoney(s.total)}</div>
       </div><div class="modal-footer"><button class="btn btn-secondary" onclick="Modal.close()">Cerrar</button></div>`);
   },
@@ -1423,6 +1502,7 @@ const Pages = {
             <div class="pc-name">${Utils.escapeHtml(p.nombre)}</div>
             <div class="pc-cat">${Utils.escapeHtml(Store.getCategory(p.categoriaId)?.nombre || '')}</div>
             <div class="pc-price">${Utils.formatMoney(p.precioVenta)}</div>
+        ${Components.promotionBadge(p)}
             <div class="pc-stock">${p.stock <= 0 ? '<span class="badge badge-danger">AGOTADO</span>' : `Stock: ${p.stock}`} ${Components.stockStatusBadge(p)}</div>
           </div>
         `).join('') || Components.empty('📦', 'No hay productos')}
@@ -1440,6 +1520,7 @@ const Pages = {
           <div class="pc-name">${Utils.escapeHtml(p.nombre)}</div>
           <div class="pc-cat">${Utils.escapeHtml(Store.getCategory(p.categoriaId)?.nombre || '')}</div>
           <div class="pc-price">${Utils.formatMoney(p.precioVenta)}</div>
+        ${Components.promotionBadge(p)}
           <div class="pc-stock">${p.stock <= 0 ? '<span class="badge badge-danger">AGOTADO</span>' : `Stock: ${p.stock}`} ${Components.stockStatusBadge(p)}</div>
         </div>
       `).join('') || Components.empty('📦', 'Sin resultados');
@@ -1703,9 +1784,14 @@ const Pages = {
 
   async viewJornada(id){
     const j=Store.state.jornadas.find(x=>x.id===id);if(!j)return Toast.show('Jornada no encontrada','error');
+    let incomplete=false;
     if(Store.loadJourneyDetail){
-      const r=await Store.loadJourneyDetail(id);
-      if(r&&!r.ok)console.warn('Detalle de jornada incompleto:',r.error);
+      const page=Router.current;
+      if(Modal.open(`<div class="modal-header"><h2>🌙 ${Utils.escapeHtml(j.numero||Store.journeyNumber(j.id))}</h2><button class="btn-icon" onclick="Modal.close()" aria-label="Cerrar">✕</button></div><div class="modal-body"><div id="journey-loading-panel" class="ux-data-loading" role="status"><div class="spinner-border spinner-border-sm" aria-hidden="true"></div><span>Consultando detalle de la jornada…</span></div></div><div class="modal-footer"><button class="btn btn-secondary" onclick="Modal.close()">Cancelar</button></div>`)===false)return;
+      const panel=document.getElementById('journey-loading-panel');
+      try{const r=await Store.loadJourneyDetail(id);incomplete=!!r&&!r.ok;}catch(e){incomplete=true;}
+      if(!panel||document.getElementById('journey-loading-panel')!==panel)return;
+      if(Router.current!==page){Modal.close();return;}
     }
     const st=this._journeyStats(j);
     const diff=j.estado==='Cerrada'?Number(j.diferencia||0):null;
@@ -1713,6 +1799,7 @@ const Pages = {
     Modal.open(`
       <div class="modal-header"><h2>🌙 ${Utils.escapeHtml(j.numero||Store.journeyNumber(j.id))}</h2><button class="btn-icon" onclick="Modal.close()">✕</button></div>
       <div class="modal-body">
+        ${incomplete?`<div class="alert alert-warning" role="status">No se pudieron confirmar todos los datos de esta jornada. Los importes cargados podrían estar incompletos. <button class="btn btn-secondary btn-sm" onclick="Pages.viewJornada('${j.id}')">Reintentar</button></div>`:''}
         <div class="detail-row"><span class="dr-label">Estado</span><span class="dr-value">${j.estado==='Abierta'?'🟢 ABIERTA':'✅ CERRADA'}</span></div>
         <div class="detail-row"><span class="dr-label">Apertura</span><span class="dr-value">${Utils.formatDate(j.fechaApertura||j.fecha)} ${Utils.formatTime(j.horaApertura||j.hora)}</span></div>
         <div class="detail-row"><span class="dr-label">Cierre</span><span class="dr-value">${j.estado==='Cerrada'?`${Utils.formatDate(j.fechaCierre)} ${Utils.formatTime(j.horaCierre||'')}`:'Todavía abierta'}</span></div>
@@ -1840,7 +1927,7 @@ const Pages = {
         const amount=money(it.subtotal??qty*price);
         products.push([date(s.fecha),safe(s.numero||s.id),name,category,qty,price,amount]);
         const key=id||name;
-        const agg=prodAgg.get(key)||{name,category,qty:0,amount:0};agg.qty+=qty;agg.amount+=amount;prodAgg.set(key,agg);
+        const agg=prodAgg.get(key)||{name,category,qty:0,amount:0,discount:0};agg.qty+=qty;agg.amount+=amount;agg.discount+=Number(it.descuentoMonto||0);prodAgg.set(key,agg);
       }
     }
     const wb=XLSX.utils.book_new();
@@ -1892,13 +1979,13 @@ const Pages = {
     if(sws.A1)sws.A1.s={font:{bold:true,sz:20,color:{rgb:palette.white}},fill:{fgColor:{rgb:palette.dark}},alignment:{vertical:'center'}};
     for(const r of [15,19]){const ref='A'+(r+1);if(sws[ref])sws[ref].s={font:{bold:true,color:{rgb:palette.white}},fill:{fgColor:{rgb:palette.dark}}};}
     for(let r=5;r<=17;r++){const cell=sws['B'+(r+1)];if(cell&&cell.t==='n'&&r!==12&&r!==13)cell.z='"S/ "#,##0.00';}
-    const saleRows=[['Fecha','Hora','N° venta','Empleado','Jornada','Estado','Método de pago','Subtotal (S/)','Descuento (S/)','Total (S/)'],...sales.map(s=>[date(s.fecha),safe(s.hora),safe(s.numero||s.id),safe(s.empleadoNombre),safe(s.jornadaId||s.cajaId),safe(s.estado),safe(Store.salePaymentLabel(s)),money(s.subtotal??s.total),money(s.descuentoMonto||0),money(s.total)])];
+    const saleRows=[['Fecha','Hora','N° venta','Empleado','Jornada','Estado','Método de pago','Subtotal (S/)','Descuento (S/)','Promociones (S/)','Descuento adicional (S/)','Total (S/)'],...sales.map(s=>[date(s.fecha),safe(s.hora),safe(s.numero||s.id),safe(s.empleadoNombre),safe(s.jornadaId||s.cajaId),safe(s.estado),safe(Store.salePaymentLabel(s)),money(s.subtotal??s.total),money(s.descuentoMonto||0),money(s.descuentoProductoMonto||0),money(s.descuentoManualMonto??s.descuentoMonto??0),money(s.total)])];
     const expenseRows=[['Fecha','Hora','Concepto','Categoría','Origen','Método de pago','Jornada','Importe (S/)'],...expenses.map(e=>[date(e.fecha),safe(e.hora),safe(e.concepto),safe(e.categoria),safe(e.origen),safe(e.metodoPago),safe(e.jornadaId||e.cajaId),money(e.monto)])];
-    makeSheet('Ventas',saleRows,[15,12,23,27,26,17,25,19,21,19],[7,8,9]);
+    makeSheet('Ventas',saleRows,[15,12,23,27,26,17,25,19,21,22,26,19],[7,8,9,10,11]);
     makeSheet('Gastos',expenseRows,[15,12,42,24,22,22,26,19],[7]);
     makeSheet('Métodos de pago',[['Fecha','N° venta','Empleado','Método','Importe (S/)'],...payments],[15,25,28,20,19],[4]);
     const byProduct=[...prodAgg.values()].sort((a,b)=>b.amount-a.amount);
-    makeSheet('Productos vendidos',[['Producto','Categoría','Unidades vendidas','Ingresos (S/)'],...byProduct.map(a=>[a.name,a.category,a.qty,money(a.amount)])],[39,27,23,21],[3],[2]);
+    makeSheet('Productos vendidos',[['Producto','Categoría','Unidades vendidas','Importe bruto (S/)','Promoción (S/)','Neto antes de descuento adicional (S/)'],...byProduct.map(a=>[a.name,a.category,a.qty,money(a.amount),money(a.discount),money(a.amount-a.discount)])],[39,27,23,21,21,38],[3,4,5],[2]);
     try{XLSX.writeFile(wb,`ProyectoBarX_Reporte_${desde}_al_${hasta}.xlsx`,{compression:true});Toast.show('Reporte Excel descargado','success');}
     catch(e){Toast.show('No se pudo generar el Excel: '+(e.message||e),'error');}
   },
@@ -2001,33 +2088,36 @@ const Pages = {
 
   discountPermissionCard(){
     const p=Store.state.discountPolicy||{known:false,enabled:false};
-    const disabled=!p.known||Router.maintenanceInfo?.active;
+    const disabled=!p.known||Router.maintenanceKnown===false||Router.maintenanceInfo?.active;
     return `<section class="card discount-policy-card mt-3" id="discount-policy-card">
       <div class="discount-policy-row">
-        <div><h3>Permisos de descuento</h3><p>Controla si todos los empleados pueden aplicar descuentos en las ventas.</p></div>
+        <div><h3>Permisos de descuento</h3><p>Controla las promociones automáticas y los descuentos adicionales de todos los empleados.</p></div>
         <button type="button" id="discount-policy-switch" class="discount-policy-switch ${p.known&&p.enabled?'is-on':''}" role="switch" aria-label="Permitir descuentos a todos los empleados" aria-checked="${p.known&&p.enabled}" ${disabled?'disabled':''} onclick="Pages.toggleEmployeeDiscounts()"><span class="discount-switch-knob"></span></button>
       </div>
       <div class="discount-policy-current" role="status" aria-live="polite">
         <span id="discount-policy-badge" class="badge ${p.known?(p.enabled?'badge-success':'badge-neutral'):'badge-warning'}">${p.known?(p.enabled?'Activados para todos':'Desactivados para todos'):'Pendiente de verificar'}</span>
         <button type="button" id="discount-policy-retry" class="btn btn-sm btn-secondary ${p.known?'hidden':''}" onclick="Pages.refreshDiscountPermission()">Reintentar consulta</button>
       </div>
-      <p class="ux-help">El cambio se sincroniza con todos los empleados. Cuando está activado, conservan el límite del 20%. El administrador siempre puede aplicar descuentos.</p>
+      <p class="ux-help">El cambio se sincroniza con todos los empleados. Las promociones individuales activadas por el administrador pueden superar el 20%. El descuento adicional manual del empleado mantiene el límite anterior.</p>
     </section>`;
   },
   syncDiscountPolicy(){
     const p=Store.state.discountPolicy||{known:false,enabled:false};
     const sw=document.getElementById('discount-policy-switch'),badge=document.getElementById('discount-policy-badge'),retry=document.getElementById('discount-policy-retry');
     if(sw){
-      sw.classList.toggle('is-on',p.known&&p.enabled);sw.setAttribute('aria-checked',String(p.known&&p.enabled));sw.disabled=!p.known||!!Router.maintenanceInfo?.active;
+      sw.classList.toggle('is-on',p.known&&p.enabled);sw.setAttribute('aria-checked',String(p.known&&p.enabled));sw.disabled=!p.known||Router.maintenanceKnown===false||!!Router.maintenanceInfo?.active;
       if(badge){badge.className='badge '+(p.known?(p.enabled?'badge-success':'badge-neutral'):'badge-warning');badge.textContent=p.known?(p.enabled?'Activados para todos':'Desactivados para todos'):'Pendiente de verificar';}
       retry?.classList.toggle('hidden',p.known);
     }
+    this.refreshPromotionViews();
+    if(Router.current==='productos'&&typeof App!=='undefined')App.requestRefresh?.('discount-policy');
     // El listener actualiza una venta abierta sin destruir el carrito ni cambiar el medio de pago.
     const box=document.getElementById('sale-discount-box'),notice=document.getElementById('sale-discount-unavailable');
     if(!box||!notice)return;
     const allowed=Store.canApplyDiscount();
     const value=document.getElementById('sale-discount-value'),type=document.getElementById('sale-discount-type');
-    const removed=!allowed&&Number(value?.value||0)>0;
+    const previous=this._paymentQuote;
+    const removed=!allowed&&(Number(value?.value||0)>0||Number(previous?.autoDiscount||0)>0);
     box.classList.toggle('hidden',!allowed);notice.classList.toggle('hidden',allowed);
     if(value){value.disabled=!allowed;if(!allowed)value.value='0';}if(type)type.disabled=!allowed;
     if(removed)notice.setAttribute('data-discount-cleared','1');
@@ -2036,6 +2126,24 @@ const Pages = {
       notice.textContent=(notice.getAttribute('data-discount-cleared')==='1'?'El descuento se retiró. Revisa el nuevo importe a cobrar. ':'')+(p.known?'Los descuentos están desactivados por el administrador.':'El permiso de descuento aún no está confirmado. Puedes cobrar sin descuento.');
     }
     this.updateSaleDiscount();
+    if(allowed&&previous&&previous.pricingSignature!==this._paymentQuote?.pricingSignature){
+      const el=document.getElementById('pay-price-change');
+      if(el){el.textContent='Las promociones están activas. Revisa el nuevo importe antes de cobrar.';el.classList.remove('hidden');}
+    }
+  },
+  refreshPromotionViews(){
+    const panel=document.getElementById('cart-panel');
+    if(panel&&Router.current==='ventas'){panel.innerHTML=this._cartPanelContent();this.filterSaleProducts();}
+    if(document.getElementById('pd-grid'))this.filterPD();
+  },
+  syncProductPromotions(){
+    this.refreshPromotionViews();
+    if(!document.getElementById('pay-final-total'))return;
+    const prev=this._paymentQuote;this.updateSaleDiscount();
+    if(prev&&prev.pricingSignature!==this._paymentQuote?.pricingSignature){
+      const el=document.getElementById('pay-price-change');
+      if(el){el.textContent='Se actualizaron los precios o promociones. Revisa el nuevo importe antes de cobrar.';el.classList.remove('hidden');}
+    }
   },
   async refreshDiscountPermission(){
     if(!Auth.isAdmin())return;
@@ -2047,7 +2155,7 @@ const Pages = {
     if(!Auth.isAdmin())return;
     const p=Store.state.discountPolicy;if(!p?.known)return Toast.show('Primero verifica el permiso global','error');
     const enabled=!p.enabled;
-    confirmAction(enabled?'Todos los empleados podrán aplicar descuentos de hasta 20% en nuevas ventas. ¿Activar?':'Todos los empleados dejarán de poder aplicar descuentos en nuevas ventas. Las ventas antiguas no cambiarán. ¿Desactivar?',async()=>{
+    confirmAction(enabled?'Todos los empleados tendrán las promociones de producto activas autorizadas por el administrador. El descuento manual adicional mantiene su límite. ¿Activar?':'Todos los empleados dejarán de poder aplicar descuentos en nuevas ventas. Las ventas antiguas no cambiarán. ¿Desactivar?',async()=>{
       const r=await Store.setEmployeeDiscounts(enabled);
       if(r.ok){Modal.complete();Toast.show(enabled?'Descuentos activados para todos los empleados':'Descuentos desactivados para todos los empleados');}
       return r;

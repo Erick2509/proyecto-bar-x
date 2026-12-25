@@ -1,4 +1,4 @@
-const CACHE = 'proyecto-x-v50';
+const CACHE = 'proyecto-x-v53';
 const ASSETS = [
   './','./index.html','./styles.css','./app.js','./pages.js','./store.js','./auth.js',
   './utils.js','./components.js','./backup.js','./firebase-config.js','./manifest.webmanifest',

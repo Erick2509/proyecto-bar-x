@@ -8,6 +8,55 @@ const BackupManager = (() => {
   async function setMaintenance(active,backupId){assertAdmin();await lockRef().set({active,backupId,ownerUid:fbAuth.currentUser.uid,updatedAt:firebase.firestore.FieldValue.serverTimestamp()});}
   async function maintenanceInfo(){try{const s=await lockRef().get({source:'server'});return s.exists?s.data():null;}catch(e){throw Error('No se puede comprobar el modo mantenimiento: '+e.message);}}
   async function isMaintenance(){return (await maintenanceInfo())?.active===true;}
+  // Navegación: un listener autenticado sustituye la lectura remota en cada clic.
+  // Las operaciones sensibles siguen usando maintenanceInfo() del servidor y sus reglas.
+  let navUid=null,navStop=null,navGeneration=0,navRevision=0,navPending=null,navState={known:false,info:null};
+  function stopNavigationWatch(){
+    navGeneration++;navRevision++;if(navStop)navStop();navStop=null;navUid=null;navPending=null;navState={known:false,info:null};
+  }
+  function publishNavigation(known,info=null){
+    const prev=navState;navState={known:!!known,info:known?info:null};navRevision++;
+    if(prev.known!==navState.known||prev.info?.active!==navState.info?.active||prev.info?.backupId!==navState.info?.backupId){
+      try{if(typeof Router!=='undefined')Router.onMaintenanceState?.(navState);}catch(e){console.warn('Modo mantenimiento:',e);}
+    }
+  }
+  function startNavigationWatch(){
+    const uid=fbAuth.currentUser?.uid;
+    if(!uid){stopNavigationWatch();return;}
+    if(navUid===uid&&navStop)return;
+    stopNavigationWatch();navUid=uid;const gen=navGeneration;
+    try{
+      navStop=lockRef().onSnapshot({includeMetadataChanges:true},snap=>{
+        if(gen!==navGeneration||fbAuth.currentUser?.uid!==uid)return;
+        if(snap.metadata?.fromCache||snap.metadata?.hasPendingWrites){publishNavigation(false);return;}
+        publishNavigation(true,snap.exists?snap.data():null);
+      },err=>{
+        if(gen!==navGeneration)return;console.warn('Escucha de mantenimiento:',err);navStop=null;publishNavigation(false);
+      });
+    }catch(err){navStop=null;console.warn('Escucha de mantenimiento:',err);}
+  }
+  function invalidateNavigationMaintenance(){publishNavigation(false);}
+  async function navigationMaintenance(){
+    startNavigationWatch();
+    if(typeof navigator!=='undefined'&&navigator.onLine===false){publishNavigation(false);return navState;}
+    if(navState.known&&navStop)return navState;
+    if(navPending)return navPending;
+    const gen=navGeneration,rev=navRevision,uid=navUid;
+    const pending=(async()=>{
+      try{
+        const info=await maintenanceInfo();
+        if(gen!==navGeneration||fbAuth.currentUser?.uid!==uid)return{known:false,info:null};
+        if(navRevision===rev||!navState.known)publishNavigation(true,info);
+        return navState;
+      }catch(e){
+        if(gen===navGeneration&&navRevision===rev)publishNavigation(false);
+        return gen===navGeneration?navState:{known:false,info:null};
+      }
+    })();
+    navPending=pending;
+    try{return await pending;}finally{if(navPending===pending)navPending=null;}
+  }
+
   const status=(s,error=false)=>{const e=document.getElementById('backup-status');if(e){e.textContent=s;e.style.color=error?'#dc3545':'';}const op=OperationUI.active;if(op?.key.startsWith('backup:'))OperationUI.update(op.key,s);};
   const progress=(n,total,label)=>{const v=total?Math.floor(n*100/total):0;const op=OperationUI.active;if(op?.key==='backup:restore')OperationUI.progress(op.key,n,total,label+': '+v+'% ('+n+'/'+total+')');const e=document.getElementById('backup-progress');if(e){e.replaceChildren();e.textContent=`${label}: ${v}% (${n.toLocaleString('es-PE')}/${total.toLocaleString('es-PE')})`;const bar=document.createElement('div');bar.className='progress';bar.setAttribute('role','progressbar');bar.setAttribute('aria-valuenow',String(v));bar.setAttribute('aria-valuemin','0');bar.setAttribute('aria-valuemax','100');const inner=document.createElement('div');inner.className='progress-bar';inner.style.width=v+'%';bar.append(inner);e.append(bar);}};
   function detailsProgress(docs,index){
@@ -116,5 +165,5 @@ const BackupManager = (() => {
     catch(e){status(e.message,true);return Toast.show(e.message,'error');}
     return confirmAction('¿Recuperar SOLO los documentos faltantes? Detén previamente las ventas y crea un respaldo actual. No es una restauración total.',performRestore,{key:'backup:restore',title:'Confirmar recuperación',confirmText:'Recuperar registros',danger:true,processingText:'Verificando autorización y preparando recuperación…'});
   }
-  return {measure:()=>runBackup('measure','Consultando datos para el respaldo…',measure),renderInfo,exportParts:()=>runBackup('export','Preparando el archivo ZIP…',exportParts),access:()=>runBackup('access','Verificando contraseña con Firebase…',access),addPart:input=>runBackup('import','Validando archivo y comprobando integridad…',()=>addPart(input)),restoreMissing,resetImport,isMaintenance,maintenanceInfo};
+  return {measure:()=>runBackup('measure','Consultando datos para el respaldo…',measure),renderInfo,exportParts:()=>runBackup('export','Preparando el archivo ZIP…',exportParts),access:()=>runBackup('access','Verificando contraseña con Firebase…',access),addPart:input=>runBackup('import','Validando archivo y comprobando integridad…',()=>addPart(input)),restoreMissing,resetImport,isMaintenance,maintenanceInfo,navigationMaintenance,stopNavigationWatch,invalidateNavigationMaintenance};
 })();

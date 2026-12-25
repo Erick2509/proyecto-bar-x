@@ -51,32 +51,32 @@ service cloud.firestore {
           && enabled is bool
           && (d.descuentoPorcentaje > 0 || fixed > 0 || (!enabled && d.descuentoMinimo == 1)));
     }
+    // V55: ninguna venta nueva admite descuento adicional, ni siquiera del admin.
+    // La restauración histórica conserva su autorización separada.
     function validDiscountBreakdown(d) {
-      return !d.keys().hasAny(['descuentoProductoMonto','descuentoManualMonto','descuentoManualTipo','descuentoManualValor'])
-        || (d.keys().hasAll(['descuentoProductoMonto','descuentoManualMonto','descuentoManualTipo','descuentoManualValor'])
-          && positiveNumber(d.descuentoProductoMonto)
-          && positiveNumber(d.descuentoManualMonto)
-          && positiveNumber(d.descuentoManualValor)
-          && d.descuentoManualTipo in ['percent','amount']
-          && d.descuentoProductoMonto < d.subtotal
-          && d.descuentoProductoMonto + d.descuentoManualMonto >= d.descuentoMonto - 0.000001
-          && d.descuentoProductoMonto + d.descuentoManualMonto <= d.descuentoMonto + 0.000001);
+      return d.keys().hasAll(['descuentoProductoMonto','descuentoManualMonto','descuentoManualTipo','descuentoManualValor'])
+        && d.get('descuentoManualMonto', -1) == 0
+        && d.get('descuentoManualValor', -1) == 0
+        && d.descuentoManualTipo == 'amount'
+        && d.descuentoTipo == 'amount'
+        && positiveNumber(d.descuentoProductoMonto)
+        && d.descuentoProductoMonto == d.descuentoMonto
+        && d.descuentoValor == d.descuentoMonto;
     }
-    // Verificación adicional de la línea que justifica un descuento automático superior al 20%.
-    // Reglas no pueden recorrer un carrito arbitrario; el Store valida todas las líneas en transacción.
-    function approvedHighPromotion(d, item) {
+    // Firestore valida la línea de autorización y su promoción vigente.
+    // Un carrito arbitrario requiere validación completa en Store (transacción).
+    function approvedConfiguredPromotion(d, item) {
       let p = get(/databases/$(database)/documents/products/$(item.productoId)).data;
       let fixed = p.get('descuentoMontoUnitario', 0);
       let pct = p.get('descuentoPorcentaje', 0);
       let expected = fixed > 0 ? item.cantidad * fixed : item.subtotal * pct / 100;
       return p.estado == 'Activo'
         && p.get('descuentoActivo', true) == true
+        && (fixed > 0 || pct > 0)
         && item.cantidad >= p.get('descuentoMinimo', 1)
         && item.precioUnitario == p.precioVenta
         && item.subtotal >= item.cantidad * p.precioVenta - 0.011
         && item.subtotal <= item.cantidad * p.precioVenta + 0.011
-        && (fixed > p.precioVenta * 0.2 || pct > 20)
-        && item.descuentoMonto > item.subtotal * 0.2
         && item.descuentoMonto < item.subtotal
         && item.descuentoMonto >= expected - 0.011
         && item.descuentoMonto <= expected + 0.011
@@ -88,18 +88,12 @@ service cloud.firestore {
       return item is map && shortText(item.productoId, 120) && item.productoId.size() > 0
         && positiveInt(item.cantidad) && strictPositive(item.precioUnitario)
         && strictPositive(item.subtotal) && strictPositive(item.descuentoMonto)
-        && approvedHighPromotion(d,item);
+        && approvedConfiguredPromotion(d,item);
     }
     function approvedPromotionIndex(d) {
       let idx = d.get('promoAutorizacionIndice', -1);
       return d.items is list && nonNegativeInt(idx) && idx < d.items.size()
         && approvedPromotionItem(d,d.items[idx]);
-    }
-    function employeeDiscountWithinLimit(d) {
-      return d.descuentoMonto <= d.subtotal * 0.2 + 0.000001
-        || (d.get('descuentoManualMonto', -1) == 0
-          && d.get('descuentoProductoMonto', -1) == d.descuentoMonto
-          && approvedPromotionIndex(d));
     }
     function validDate(v) { return v is string && v.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'); }
     function validTime(v) { return v is string && v.matches('^[0-9]{2}:[0-9]{2}:[0-9]{2}$'); }
@@ -325,8 +319,8 @@ service cloud.firestore {
         && request.resource.data.descuentoMonto < request.resource.data.subtotal
         && request.resource.data.total + request.resource.data.descuentoMonto >= request.resource.data.subtotal - 0.011
         && request.resource.data.total + request.resource.data.descuentoMonto <= request.resource.data.subtotal + 0.011
-        && (admin() || (request.resource.data.descuentoMonto == 0 && request.resource.data.descuentoValor == 0 && request.resource.data.total == request.resource.data.subtotal)
-          || (employeeDiscountsEnabled() && employeeDiscountWithinLimit(request.resource.data)))
+        && ((request.resource.data.descuentoMonto == 0 && request.resource.data.total == request.resource.data.subtotal)
+          || ((admin() || employeeDiscountsEnabled()) && approvedPromotionIndex(request.resource.data)))
         && positiveNumber(request.resource.data.costoTotal)
         && request.resource.data.items is list
         && request.resource.data.items.size() > 0

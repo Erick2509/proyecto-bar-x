@@ -111,11 +111,15 @@ const Router = {
   maintenanceKnown:false,
   visited:new Set(),
   sessionUid:null,
+  warmTimer:null,
+  warmedUid:null,
+  warmVersion:0,
   lastRequested:null,
   pageNames:{dashboard:'Inicio',inicio:'Inicio',ventas:'Nueva venta',historial:'Historial de ventas',movimientos:'Movimientos',categorias:'Categorías',productos:'Inventario',empleados:'Empleados',gastos:'Gastos',caja:'Jornada y Caja',jornadas:'Jornadas',reportes:'Reportes',configuracion:'Configuración',productosDisponibles:'Inventario disponible'},
   corePages:new Set(['ventas','productos','productosDisponibles','categorias','configuracion']),
 
   resetNavigation(){
+    clearTimeout(this.warmTimer);this.warmTimer=null;this.warmedUid=null;this.warmVersion++;
     this.navVersion++;this.current=null;this.loading=false;this.maintenanceInfo=null;this.maintenanceKnown=false;this.visited.clear();this.lastRequested=null;this.sessionUid=null;
   },
   closeSidebar(){
@@ -123,6 +127,7 @@ const Router = {
     document.getElementById('sidebar-backdrop')?.classList.remove('show');
   },
   renderMaintenance(){
+    clearTimeout(this.warmTimer);this.warmTimer=null;this.warmedUid=null;this.warmVersion++;
     this.navVersion++;this.loading=false;this.current='mantenimiento';this.visited.clear();
     const main=document.getElementById('main-content');
     if(main)main.innerHTML='<section class="alert alert-warning m-3"><h2>'+ (this.maintenanceKnown?'Mantenimiento en curso':'No se pudo verificar la conexión')+'</h2><p>Las operaciones están temporalmente inhabilitadas hasta que se confirme el estado del sistema.</p><button class="btn btn-primary" onclick="Router.retryNavigation()">Reintentar conexión</button> '+(Auth.isAdmin()?'<button class="btn btn-secondary" onclick="Router.go(&quot;configuracion&quot;)">Ir a Configuración</button>':'')+'</section>';
@@ -181,6 +186,25 @@ const Router = {
     status.innerHTML=error?'<span></span><button class="btn btn-secondary btn-sm" onclick="Router.retryNavigation()">Reintentar</button>':'<span></span><span class="spinner-border spinner-border-sm" aria-hidden="true"></span>';
     status.querySelector('span').textContent=message;
   },
+  // Prepara las pantallas que usa a diario un empleado, después de mostrar la inicial.
+  // No se bloquea el primer acceso y no se consulta nada de otro usuario.
+  warmEmployeePages(){
+    const uid=this.sessionUid;
+    if(!uid||!Auth.isEmployee()||!this.maintenanceKnown||this.maintenanceInfo?.active||this.warmedUid===uid||this.warmTimer)return;
+    const version=this.warmVersion;
+    this.warmTimer=setTimeout(async()=>{
+      this.warmTimer=null;
+      const valid=()=>this.warmVersion===version&&this.sessionUid===uid&&Auth.currentUser()?.id===uid&&this.maintenanceKnown&&!this.maintenanceInfo?.active;
+      if(!valid()||typeof navigator!=='undefined'&&navigator.onLine===false)return;
+      this.warmedUid=uid;
+      const pages=['historial','jornadas','caja'];
+      await Promise.allSettled(pages.map(async page=>{
+        if(!valid()||this.visited.has(page))return;
+        const result=await Store.preparePage(page,{warm:true});
+        if(valid()&&result?.ok)this.visited.add(page);
+      }));
+    },250);
+  },
   async go(page, options = {}) {
     if(typeof OperationUI!=='undefined'&&OperationUI.active&&!OperationUI.active.inModal){Toast.show('Espera a que termine la operación en curso.','error');return;}
     if(!Auth.isLoggedIn()){App.showLogin();return;}
@@ -228,7 +252,7 @@ const Router = {
       if(isCurrent()){console.warn('Carga de apartado:',e);if(!rendered)main.innerHTML=`<div class="page-header"><h1 class="page-title">${this.pageNames[page]}</h1></div>`;this.setDataStatus('No se pudo abrir el apartado. Reintenta.',true);}
     }finally{
       clearTimeout(timer);
-      if(isCurrent()){this.loading=false;if(App.refreshPending&&!App.isInteracting())App.flushPendingRefresh();}
+      if(isCurrent()){this.loading=false;if(this.visited.has(page))this.warmEmployeePages();if(App.refreshPending&&!App.isInteracting())App.flushPendingRefresh();}
     }
   },
 
@@ -283,6 +307,18 @@ const App = {
   refreshTimer:null,
   requestRefresh(collection=null) {
     if(!Auth.isLoggedIn()||!Router.current||Router.current==='mantenimiento')return;
+    // No repintar una pantalla por cambios en una colección que no usa.
+    const relevant={
+      ventas:['products','categories','cashSessions','jornadas','discount-policy'],
+      productosDisponibles:['products','categories','discount-policy'],
+      historial:['sales','jornadas','cashSessions','products','users'],
+      caja:['sales','cashSessions','jornadas','cashMovements','expenses'],
+      jornadas:['sales','cashSessions','jornadas','cashMovements','expenses','users'],
+      productos:['products','categories','discount-policy'],categorias:['categories'],
+      empleados:['users'],gastos:['expenses','jornadas','cashSessions','users'],
+      movimientos:['movements','products','users','jornadas','cashSessions']
+    }[Router.current];
+    if(collection&&relevant&&!relevant.includes(collection))return;
     // El listener de productos actualiza este catálogo y carrito directamente.
     if(collection==='products'&&!Router.loading&&['ventas','productosDisponibles'].includes(Router.current))return;
     this.refreshPending=true;

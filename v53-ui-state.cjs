@@ -30,9 +30,13 @@ S.state.currentUser={id:'e',role:'empleado',estado:'Activo'};S.state.cart=[{prod
 assert.match(C.promotionBadge(prod),/50% desde 6/);assert.doesNotMatch(C.promotionControl(prod),/role="switch"/);assert.match(P._cartPanelContent(),/Cobrar · S\/ 9.00/);
 for(const id of ['cart-panel','sale-products','sale-search','sale-discount-box','sale-discount-unavailable','sale-discount-type','sale-discount-value','sale-discount-summary','sale-discount-error','pay-auto-discount','pay-price-change','pay-final-total','split-amount-1','split-amount-2','split-method-1','split-method-2','split-check','btn-confirm-pay','sale-manual-limit'])nodes[id]=node();
 nodes['sale-discount-type'].value='amount';nodes['sale-discount-value'].value='0';nodes['split-amount-1'].value='4';nodes['split-method-1'].value='Efectivo';nodes['split-method-2'].value='Yape';
-P.syncDiscountPolicy();assert.equal(nodes['pay-final-total'].textContent,'S/ 9.00');assert.equal(nodes['btn-confirm-pay'].disabled,false);assert.equal(nodes['sale-discount-value'].disabled,true);assert.match(nodes['sale-manual-limit'].textContent,/No queda margen/);
-prod.descuentoActivo=false;P.syncProductPromotions();assert.match(C.promotionBadge(prod),/Desactivado/);assert.doesNotMatch(C.promotionBadge(prod),/50%/);assert.equal(nodes['pay-final-total'].textContent,'S/ 18.00');assert.equal(nodes['sale-discount-value'].disabled,false);assert.match(nodes['pay-price-change'].textContent,/actualizaron/);assert.match(nodes['cart-panel'].innerHTML,/Cobrar · S\/ 18.00/);
+P.syncDiscountPolicy();assert.equal(nodes['pay-final-total'].textContent,'S/ 9.00');assert.equal(nodes['btn-confirm-pay'].disabled,false);assert.match(nodes['pay-auto-discount'].textContent,/Ahorras S\/ 9.00/);
+prod.descuentoActivo=false;P.syncProductPromotions();assert.match(C.promotionBadge(prod),/Desactivado/);assert.doesNotMatch(C.promotionBadge(prod),/50%/);assert.equal(nodes['pay-final-total'].textContent,'S/ 18.00');assert.match(nodes['pay-price-change'].textContent,/actualizaron/);assert.match(nodes['cart-panel'].innerHTML,/Cobrar · S\/ 18.00/);
 prod.descuentoActivo=true;P.syncProductPromotions();assert.match(C.promotionBadge(prod),/50% desde 6/);assert.equal(nodes['pay-final-total'].textContent,'S/ 9.00');
 S.state.discountPolicy.enabled=false;P.syncDiscountPolicy();assert.match(C.promotionBadge(prod),/Descuento desactivado/);assert.doesNotMatch(C.promotionBadge(prod),/50%/);assert.equal(nodes['pay-final-total'].textContent,'S/ 18.00');
 S.state.discountPolicy.enabled=true;P.syncDiscountPolicy();assert.equal(nodes['pay-final-total'].textContent,'S/ 9.00');assert.equal(nodes['btn-confirm-pay'].disabled,false);
-console.log('PASS V53 UI: formulario y switch, vista previa, administración exclusiva, indicador de empleado, control global/individual, cobro con 50% y límite manual');
+S.state.cashSessions=[{id:'c',usuarioId:'e',estado:'Abierta'}];
+P.openPago();
+assert.match(modal,/id="pay-final-total"/);assert.match(modal,/data-method="Efectivo"/);
+assert.doesNotMatch(modal,/Descuento adicional|sale-discount-type|sale-discount-value|sale-manual-limit/);
+console.log('PASS V53 UI: formulario y switch, vista previa, administración exclusiva, indicador de empleado, control global/individual, cobro con 50% sin descuento adicional');

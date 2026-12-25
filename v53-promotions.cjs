@@ -57,7 +57,7 @@ function client(uid,role){
  r=await a.setProductPromotionActive(id,true);assert.equal(r.ok,true,r.error);sync();
  assert.equal(q(e).total,9);assert.equal(q(e2).total,9);assert.equal(q(a).total,9);assert.equal(q(e).adminRequired,false);
  cart(e,5);assert.equal(q(e).total,15);cart(e,6);
- assert.equal(e.getSaleQuote('amount',0.01).adminRequired,true);
+ assert.equal(e.getSaleQuote('amount',0.01).valid,false);
  const originalStock=data.get(key).stock,prior=q(e);
  r=await e.confirmSale('Efectivo',e.getSaleQuote('amount',0.01));assert.equal(r.ok,false);assert.equal(data.get(key).stock,originalStock);
  await a.setProductPromotionActive(id,false);sync();assert.equal(q(e).total,18);assert.equal(data.get(key).descuentoPorcentaje,50);assert.equal(data.get(key).descuentoMinimo,6);
@@ -73,8 +73,8 @@ function client(uid,role){
  r=await a.updateProduct(id,{descuentoMontoUnitario:3});assert.equal(r.ok,false);
  r=await a.updateProduct(id,{descuentoPorcentaje:100,descuentoMontoUnitario:0});assert.equal(r.ok,false);
  r=await a.updateProduct(id,{descuentoPorcentaje:99.99,descuentoMontoUnitario:0});assert.equal(r.ok,true,r.error);sync();cart(e2,2);assert.equal(q(e2).total,0.01);
- // Nuevo porcentaje menor que 20 conserva margen manual, sin ampliar una promoción superior a 20.
- r=await a.updateProduct(id,{descuentoPorcentaje:10,descuentoMinimo:1});assert.equal(r.ok,true,r.error);sync();cart(e2,2);assert.equal(q(e2).manualLimit,0.6);assert.equal(e2.getSaleQuote('amount',.60).adminRequired,false);assert.equal(e2.getSaleQuote('amount',.61).adminRequired,true);
+ // Los porcentajes menores a 20 también excluyen todo adicional.
+ r=await a.updateProduct(id,{descuentoPorcentaje:10,descuentoMinimo:1});assert.equal(r.ok,true,r.error);sync();cart(e2,2);assert.equal(q(e2).manualLimit,0);assert.equal(e2.getSaleQuote('amount',.60).valid,false);assert.equal(e2.getSaleQuote('amount',.61).valid,false);
  // V52 anterior: sin interruptor, sigue activa.
  assert.equal(e.productPromotion({descuentoPorcentaje:20,descuentoMinimo:1,precioVenta:3}).enabled,true);
  // Venta mixta de promociones mayores a 20: permanece autorizada sin un límite por número de productos.
@@ -84,5 +84,5 @@ function client(uid,role){
  r=await e2.confirmSale('Efectivo',q(e2));assert.equal(r.ok,true,r.error);assert.equal(allDocs('sales').at(-1).items.length,2);assert.equal(allDocs('sales').at(-1).promoAutorizacionIndice,0);
  assert.equal(first.items[0].descuentoPorcentaje,50,'Las ventas históricas no cambian');
  assert.match(rules,/descuentoActivo/);assert.match(rules,/approvedPromotionIndex/);assert.match(rules,/d.get\('descuentoManualMonto', -1\) == 0/);
- console.log('PASS V53: activación individual, autorización de administrador, 2 empleados, 50%/99.99%/monto fijo, mínimo, revocación, adicional limitado, venta mixta, pago dividido, historial');
+ console.log('PASS V53: activación individual, autorización de administrador, 2 empleados, 50%/99.99%/monto fijo, mínimo, revocación, adicional bloqueado, venta mixta, pago dividido, historial');
 })().catch(e=>{console.error(e);process.exitCode=1;});

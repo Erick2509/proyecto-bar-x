@@ -40,7 +40,7 @@ function client(uid,role){
  return store;
 }
 (async()=>{
- data.set('products/p1',{nombre:'Producto uno',estado:'Activo',stock:20,precioVenta:100,precioCompra:30});
+ data.set('products/p1',{nombre:'Producto uno',estado:'Activo',stock:20,precioVenta:100,precioCompra:30,descuentoPorcentaje:10,descuentoMinimo:1,descuentoActivo:true});
  const a=client('a','admin'),e=client('e1','empleado'),e2=client('e2','empleado');
  assert.equal(e.canApplyDiscount(),false,'desconocido debe bloquear descuento');
  assert.equal(a.canApplyDiscount(),true,'administrador independiente');
@@ -50,21 +50,22 @@ function client(uid,role){
  const cart=s=>{s.state.cart=[{productoId:'p1',cantidad:1}];};
  const stock=()=>data.get('products/p1').stock;
  const sales=()=>[...data].filter(([k])=>k.startsWith('sales/')).map(([,v])=>v);
- cart(e);let r=await e.confirmSale('Efectivo',{type:'percent',value:10});
+ cart(e);let r=await e.confirmSale('Efectivo',{type:'percent',value:10});assert.equal(r.ok,false);assert.match(r.error,/adicional/);
+ transactionReads=[];r=await e.confirmSale('Efectivo',{type:'amount',value:0});
  assert.equal(r.ok,true,r.error);assert.equal(sales()[0].total,90);assert.equal(sales()[0].descuentoMonto,10);
  assert(transactionReads.includes('system/discountPolicy'),'Lee permiso dentro de transacción');
  assert.equal((await e.setEmployeeDiscounts(false)).ok,false,'empleado no cambia permiso');
  const initialStock=stock(),initialSales=sales().length;
  r=await a.setEmployeeDiscounts(false);assert.equal(r.ok,true,r.error);assert.equal(e.canApplyDiscount(),false);assert.equal(e2.canApplyDiscount(),false);assert.equal(a.canApplyDiscount(),true);
- cart(e);r=await e.confirmSale('Yape',{type:'amount',value:10});assert.equal(r.ok,false);assert.match(r.error,/desactivados/);
+ cart(e);r=await e.confirmSale('Yape',{type:'amount',value:10});assert.equal(r.ok,false);assert.match(r.error,/adicional/);
  assert.equal(stock(),initialStock);assert.equal(sales().length,initialSales);assert.equal(e.state.cart.length,1);
- transactionReads=[];r=await e.confirmSale('Yape',{type:'amount',value:0});assert.equal(r.ok,true,r.error);assert.equal(sales().at(-1).total,100);assert(!transactionReads.includes('system/discountPolicy'),'Venta sin descuento no añade lectura de permiso');
- cart(a);r=await a.confirmSale('Plin',{type:'percent',value:30});assert.equal(r.ok,true,r.error);assert.equal(sales().at(-1).total,70);
- r=await a.setEmployeeDiscounts(true);assert.equal(r.ok,true);assert.equal(e2.canApplyDiscount(),true);cart(e2);r=await e2.confirmSale([{metodo:'Efectivo',monto:40},{metodo:'Yape',monto:40}],{type:'percent',value:20});assert.equal(r.ok,true,r.error);assert.equal(sales().at(-1).total,80);
- cart(e2);r=await e2.confirmSale('Efectivo',{type:'percent',value:21});assert.equal(r.ok,false);assert.match(r.error,/20%/);
+ transactionReads=[];r=await e.confirmSale('Yape',{type:'amount',value:0});assert.equal(r.ok,true,r.error);assert.equal(sales().at(-1).total,100);assert(transactionReads.includes('system/discountPolicy'),'Se verifica la promoción vigente aunque esté desactivada para empleados');
+ cart(a);r=await a.confirmSale('Plin',{type:'percent',value:30});assert.equal(r.ok,false);assert.match(r.error,/adicional/);r=await a.confirmSale('Plin',{type:'amount',value:0});assert.equal(r.ok,true,r.error);assert.equal(sales().at(-1).total,90);
+ r=await a.setEmployeeDiscounts(true);assert.equal(r.ok,true);assert.equal(e2.canApplyDiscount(),true);cart(e2);r=await e2.confirmSale([{metodo:'Efectivo',monto:40},{metodo:'Yape',monto:50}],{type:'amount',value:0});assert.equal(r.ok,true,r.error);assert.equal(sales().at(-1).total,90);
+ cart(e2);r=await e2.confirmSale('Efectivo',{type:'percent',value:21});assert.equal(r.ok,false);assert.match(r.error,/adicional/);
  emit('system/discountPolicy',{fromCache:true});assert.equal(e.canApplyDiscount(),false);assert.equal(e2.canApplyDiscount(),false);emit('system/discountPolicy');assert.equal(e2.canApplyDiscount(),true);
  assert.equal(sales()[0].descuentoMonto,10,'historial no cambia al modificar permiso');
- assert.match(rules,/match \/system\/discountPolicy/);assert.match(rules,/allow create, update: if admin\(\) && !maintenance\(\)/);assert.match(rules,/employeeDiscountsEnabled\(\) && employeeDiscountWithinLimit\(request\.resource\.data\)/);assert.match(rules,/d\.descuentoMonto <= d\.subtotal \* 0\.2/);
+ assert.match(rules,/match \/system\/discountPolicy/);assert.match(rules,/allow create, update: if admin\(\) && !maintenance\(\)/);assert.match(rules,/\(admin\(\) \|\| employeeDiscountsEnabled\(\)\) && approvedPromotionIndex/);assert.match(rules,/d.get\('descuentoManualMonto', -1\) == 0/);
  console.log('PASS permiso por defecto, caché no confirmada, sincronización global a 2 empleados y restricción administrador');
- console.log('PASS venta con descuento permitido, bloqueo transaccional sin modificar stock/cart, venta sin descuento, admin exento, pago dividido y límite 20%');
+ console.log('PASS venta con descuento permitido, bloqueo transaccional sin modificar stock/cart, venta sin descuento, admin exento, pago dividido y rechazo del descuento adicional');
 })().catch(e=>{console.error(e);process.exitCode=1;});

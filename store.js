@@ -4,8 +4,10 @@ const Store = (() => {
   const refs = {};
   const mutationLocks = new Set();
   async function guarded(key, fn){ if(resetRunning&&key!=='resetSystem')return{ok:false,error:'El reinicio está en curso'}; if(mutationLocks.has(key)) return {ok:false,error:'Esta operación ya se está procesando'}; mutationLocks.add(key); try{return await fn();}finally{mutationLocks.delete(key);} }
+  const limaClock=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Lima',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
+  const limaDate=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Lima',year:'numeric',month:'2-digit',day:'2-digit'});
   const limaParts = () => {
-    const parts = new Intl.DateTimeFormat('en-CA',{timeZone:'America/Lima',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).formatToParts(new Date());
+    const parts = limaClock.formatToParts(new Date());
     const x=Object.fromEntries(parts.map(p=>[p.type,p.value])); return {fecha:`${x.year}-${x.month}-${x.day}`,hora:`${x.hour}:${x.minute}:${x.second}`};
   };
   const clean = o => JSON.parse(JSON.stringify(o));
@@ -79,7 +81,7 @@ const Store = (() => {
     pendingFetches.set(pendingKey,request);
     try{return await request;}finally{if(pendingFetches.get(pendingKey)===request)pendingFetches.delete(pendingKey);}
   }
-  function daysAgo(n){ const d=new Date(); d.setDate(d.getDate()-n); return new Intl.DateTimeFormat('en-CA',{timeZone:'America/Lima',year:'numeric',month:'2-digit',day:'2-digit'}).format(d); }
+  function daysAgo(n){ const d=new Date(); d.setDate(d.getDate()-n); return limaDate.format(d); }
   function monthStart(){ return usageDate().slice(0,7)+'-01'; }
   function validDateRange(desde,hasta){
     desde=String(desde||''); hasta=String(hasta||'');
@@ -221,7 +223,7 @@ const Store = (() => {
       if(!refs.discountPolicy)watchDiscountPolicy();
       publishDiscountPolicy(true,policyEnabled(snap));
       return{ok:true,enabled:state.discountPolicy.enabled};
-    }catch(e){if(generation===fetchGeneration&&state.currentUser?.id===uid)publishDiscountPolicy(false);return{ok:false,error:'No se pudo verificar el permiso global. Revisa la conexión y las reglas V54.'};}
+    }catch(e){if(generation===fetchGeneration&&state.currentUser?.id===uid)publishDiscountPolicy(false);return{ok:false,error:'No se pudo verificar el permiso global. Revisa la conexión y las reglas V55.'};}
   }
   async function setEmployeeDiscounts(enabled){
     if(!requireAdminStore())return{ok:false,error:'Solo el administrador puede cambiar este permiso'};
@@ -236,7 +238,7 @@ const Store = (() => {
       });
       if(generation===fetchGeneration&&state.currentUser?.id===u.id)publishDiscountPolicy(true,enabled);
       return{ok:true,enabled};
-    }catch(e){return{ok:false,error:e?.code==='permission-denied'?'Firebase rechazó el cambio. Revisa las reglas V54 y el modo mantenimiento.':'No se pudo confirmar el cambio: '+(e?.message||'verifica la conexión')};}
+    }catch(e){return{ok:false,error:e?.code==='permission-denied'?'Firebase rechazó el cambio. Revisa las reglas V55 y el modo mantenimiento.':'No se pudo confirmar el cambio: '+(e?.message||'verifica la conexión')};}
   }
 
   let coreLoadPromise=null,coreLoadUid=null;
@@ -283,13 +285,45 @@ const Store = (() => {
     if(gen!==fetchGeneration)return{ok:false,error:'La sesión cambió durante la consulta'};
     return error||{ok:true,cached:allCached};
   }
+  // V55: las consultas IN agrupan hasta 30 fechas de un mismo empleado.
+  // Si el proyecto requiere un índice u otra restricción, conserva el método exacto anterior.
+  async function fetchOwnedDates(name,ownerField,dateField,dates,prefix,{ttl=300000}={}){
+    const u=state.currentUser,gen=fetchGeneration;if(!u)return{ok:false,error:'Sesión no válida'};
+    const now=Date.now(),unique=[...new Set(dates)].sort();
+    const needed=unique.filter(date=>!(loadedAt[prefix+date]&&now-loadedAt[prefix+date]<ttl));
+    if(!needed.length)return{ok:true,cached:true};
+    const query=()=>db.collection(name).where(ownerField,'==',u.id);
+    const exact=date=>fetchInto(name,query().where(dateField,'==',date),{cacheKey:prefix+date,ttl,predicate:x=>x[ownerField]===u.id&&x[dateField]===date});
+    const groups=[];
+    for(let i=0;i<needed.length;i+=30)groups.push(needed.slice(i,i+30));
+    let allCached=true;
+    // Acota también el paralelismo en filtros largos (hasta 366 días).
+    for(let i=0;i<groups.length;i+=3){
+      if(gen!==fetchGeneration)return{ok:false,error:'La sesión cambió durante la consulta'};
+      const rs=await Promise.all(groups.slice(i,i+3).map(async batch=>{
+        if(batch.length===1)return exact(batch[0]);
+        const key=prefix+'grupo:'+batch.join(',');
+        const datesSet=new Set(batch);
+        const r=await fetchInto(name,query().where(dateField,'in',batch),{
+          cacheKey:key,ttl,predicate:x=>x[ownerField]===u.id&&datesSet.has(x[dateField])
+        });
+        if(gen!==fetchGeneration)return{ok:false,error:'La sesión cambió'};
+        if(r.ok){for(const date of batch)loadedAt[prefix+date]=Date.now();return r;}
+        if(['failed-precondition','invalid-argument','firestore/failed-precondition','firestore/invalid-argument'].includes(r.code)){
+          return fetchDates(batch,exact);
+        }
+        return r;
+      }));
+      if(gen!==fetchGeneration)return{ok:false,error:'La sesión cambió'};
+      const bad=rs.find(r=>!r?.ok);if(bad)return bad;
+      if(rs.some(r=>!r.cached))allCached=false;
+    }
+    return{ok:true,cached:allCached};
+  }
   async function loadSalesHistory(){
     const u=state.currentUser; if(!u)return; const start=daysAgo(30);
     if(u.role==='admin') return fetchInto('sales',db.collection('sales').where('fecha','>=',start).orderBy('fecha','desc'),{cacheKey:'salesHistory',ttl:300000});
-    // Para empleados consultamos 31 días por fecha exacta para mantener compatibilidad con reglas e índices simples.
-    if(loadedAt.salesHistory && Date.now()-loadedAt.salesHistory<300000)return{ok:true,cached:true};
-    const result=await fetchDates(Array.from({length:31},(_,i)=>daysAgo(i)),date=>fetchInto('sales',db.collection('sales').where('empleadoId','==',u.id).where('fecha','==',date),{cacheKey:'empSales:'+date,ttl:300000}));
-    if(result.ok)loadedAt.salesHistory=Date.now();return result;
+    return fetchOwnedDates('sales','empleadoId','fecha',Array.from({length:31},(_,i)=>daysAgo(i)),'empSales:');
   }
   async function loadSalesForDate(date){
     if(!/^\d{4}-\d{2}-\d{2}$/.test(String(date||'')))return{ok:false,error:'Fecha inválida'};
@@ -304,7 +338,7 @@ const Store = (() => {
     }
     const dates=datesInRange(desde,hasta,366);
     if(!dates.length)return{ok:false,error:'El rango solicitado es demasiado amplio'};
-    return fetchDates(dates,date=>fetchInto('sales',db.collection('sales').where('empleadoId','==',u.id).where('fecha','==',date),{cacheKey:'empSales:'+date,ttl:300000}));
+    return fetchOwnedDates('sales','empleadoId','fecha',dates,'empSales:');
   }
   async function loadSalesForCash(cashId,{force=false}={}){
     cashId=String(cashId||'').trim();
@@ -325,9 +359,7 @@ const Store = (() => {
   async function loadCashHistory(){
     const u=state.currentUser; if(!u)return;
     if(u.role==='admin') return fetchInto('cashSessions',db.collection('cashSessions').where('fecha','>=',daysAgo(45)).orderBy('fecha','desc').limit(80),{cacheKey:'cashHistory',ttl:300000});
-    if(loadedAt.cashHistory && Date.now()-loadedAt.cashHistory<300000)return{ok:true,cached:true};
-    const result=await fetchDates(Array.from({length:14},(_,i)=>daysAgo(i)),date=>fetchInto('cashSessions',db.collection('cashSessions').where('usuarioId','==',u.id).where('fecha','==',date),{cacheKey:'cash:'+date,ttl:300000}));
-    if(result.ok)loadedAt.cashHistory=Date.now();return result;
+    return fetchOwnedDates('cashSessions','usuarioId','fecha',Array.from({length:14},(_,i)=>daysAgo(i)),'cash:');
   }
   function mergeLegacyCashAsJourneys(){
     const existing=new Set(state.jornadas.map(j=>j.id));
@@ -364,9 +396,7 @@ const Store = (() => {
     if(u.role==='admin'){
       return fetchInto('jornadas',db.collection('jornadas').where('fechaApertura','>=',daysAgo(60)).orderBy('fechaApertura','desc').limit(120),{cacheKey:'journeyHistory',ttl:180000});
     }
-    if(loadedAt.journeyHistory && Date.now()-loadedAt.journeyHistory<180000)return{ok:true,cached:true};
-    const result=await fetchDates(Array.from({length:30},(_,i)=>daysAgo(i)),date=>fetchInto('jornadas',db.collection('jornadas').where('usuarioId','==',u.id).where('fechaApertura','==',date),{cacheKey:'journey:'+date,ttl:300000}));
-    if(result.ok)loadedAt.journeyHistory=Date.now();return result;
+    return fetchOwnedDates('jornadas','usuarioId','fechaApertura',Array.from({length:30},(_,i)=>daysAgo(i)),'journey:');
   }
   async function loadExpensesForJourney(jornadaId,{force=false}={}){
     jornadaId=String(jornadaId||'').trim();if(!jornadaId)return{ok:false,error:'Jornada inválida'};
@@ -406,8 +436,9 @@ const Store = (() => {
     const bad=results.find(r=>r&&!r.ok);
     return bad||{ok:true};
   }
-  async function preparePage(page){
+  async function preparePage(page,{warm=false}={}){
     const u=state.currentUser,gen=fetchGeneration;if(!u)return{ok:false,error:'Sesión no válida'};
+    if(warm&&page==='caja'&&getOpenCash(u.id)&&!getOpenJourney(u.id))return{ok:false,error:'La jornada se validará al abrir el apartado'};
     const tasks=[refreshDailyContext()];
     if(['empleados','movimientos','gastos'].includes(page))tasks.push(loadUsers());
     if(page==='movimientos')tasks.push(loadMovements(),loadJourneyHistory());
@@ -420,7 +451,9 @@ const Store = (() => {
     }
     const open=getOpenCash(u.id);
     if(open&&['dashboard','inicio','caja','jornadas'].includes(page)){
-      if(page==='caja'&&!getOpenJourney(u.id))tasks.push(ensureJourneyForOpenCash(open).then(j=>j?{ok:true}:{ok:false,error:'No se pudo validar la jornada'}));
+      if(page==='caja'&&!getOpenJourney(u.id)){
+        tasks.push(ensureJourneyForOpenCash(open).then(j=>j?{ok:true}:{ok:false,error:'No se pudo validar la jornada'}));
+      }
       tasks.push(loadSalesForCash(open.id),loadCashMovementsForJourney(open.id),loadExpensesForJourney(open.id));
       if(page==='jornadas'&&u.role==='admin')tasks.push(loadMovementsForJourney(open.id));
     }
@@ -801,13 +834,12 @@ const Store = (() => {
     const signature=JSON.stringify(priced.map(l=>[l.id,l.qty,l.unitPrice,l.discount,l.applied?l.percent:0,l.applied?l.amount:0,l.applied?l.minQty:1]));
     return {subtotal:gross/100,autoDiscount:automatic/100,net:(gross-automatic)/100,lines:priced,signature};
   }
+  // V55: el único descuento de una venta proviene de las promociones del catálogo.
+  // Se mantienen los campos históricos del comprobante, siempre en cero en nuevas ventas.
   function quotePricing(pricing,type='amount',value=0){
-    type=type==='percent'?'percent':'amount';
-    const raw=Number(value),gross=toCents(pricing.subtotal),auto=toCents(pricing.autoDiscount),net=gross-auto;
-    const legitimate=Number.isFinite(raw)&&raw>=0&&(type==='percent'?raw<=100:toCents(raw)<=net);
-    const manual=legitimate?(type==='percent'?Math.round(net*raw/100):toCents(raw)):0;
-    const discount=auto+manual,total=gross-discount;
-    return {...pricing,type,value:raw,manualDiscount:manual/100,discount:discount/100,total:total/100,valid:legitimate&&total>0,manualLimit:Math.max(0,Math.floor(gross/5)-auto)/100,adminRequired:manual>0&&discount*5>gross,pricingSignature:pricing.signature};
+    const raw=Number(value),gross=toCents(pricing.subtotal),auto=toCents(pricing.autoDiscount),total=gross-auto;
+    return {...pricing,type:'amount',value:raw,manualDiscount:0,discount:auto/100,total:total/100,
+      valid:Number.isFinite(raw)&&raw===0&&total>0,manualLimit:0,adminRequired:false,pricingSignature:pricing.signature};
   }
   function getCartPricing(){
     return priceCartLines(state.cart.map(i=>({id:i.productoId,qty:i.cantidad,p:getProduct(i.productoId)})),canApplyDiscount());
@@ -841,8 +873,8 @@ const Store = (() => {
     const u=state.currentUser;
     if(!u||!isActive(u))return{ok:false,error:'Sesión no válida'};
     if(!state.cart.length)return{ok:false,error:'Carrito vacío'};
-    const requestedDiscount=Number(discountInput?.value||0);
-    if(!Number.isFinite(requestedDiscount)||requestedDiscount<0)return{ok:false,error:'Descuento inválido'};
+    const requestedDiscount=Number(discountInput?.value??0);
+    if(requestedDiscount!==0||Number(discountInput?.manualDiscount??0)!==0)return{ok:false,error:'El descuento adicional no está disponible. Solo se aplican promociones configuradas por el administrador.'};
     if(state.cart.length>100)return{ok:false,error:'La venta excede el máximo de 100 productos distintos'};
     const allowed=['Efectivo','Yape','Plin','Tarjeta'];
     const split=Array.isArray(paymentInput);
@@ -900,10 +932,9 @@ const Store = (() => {
           throw Error('El precio o descuento cambió. Vuelve a Confirmar pago y revisa el nuevo importe antes de cobrar.');
         }
         if(!q.valid)throw Error('El descuento debe ser válido y el total debe ser mayor a S/ 0.00');
-        if(q.adminRequired&&u.role!=='admin')throw Error('El descuento adicional supera el límite del 20%. Conserva la promoción autorizada o solicita al administrador.');
         const subtotal=q.subtotal,descuentoMonto=q.discount,total=q.total;
-        const descuentoTipo=q.autoDiscount>0?'amount':q.type,descuentoValor=q.autoDiscount>0?descuentoMonto:q.value;
-        const descuentoProductoMonto=q.autoDiscount,descuentoManualMonto=q.manualDiscount,descuentoManualTipo=q.type,descuentoManualValor=q.value;
+        const descuentoTipo='amount',descuentoValor=descuentoMonto;
+        const descuentoProductoMonto=q.autoDiscount,descuentoManualMonto=0,descuentoManualTipo='amount',descuentoManualValor=0;
         const items=[];let costo=0;
         for(let idx=0;idx<lines.length;idx++){
           const {p,qty,s,stock,precioCompra}=lines[idx],l=pricing.lines[idx];
@@ -911,9 +942,8 @@ const Store = (() => {
             descuentoPorcentaje:l.applied?l.percent:0,descuentoMontoUnitario:l.applied?l.amount:0,descuentoMinimo:l.applied?l.minQty:1,descuentoMonto:l.discount,subtotalNeto:l.total});
           costo+=precioCompra*qty;
         }
-        // Ancla de autorización: si la promoción del empleado supera 20%,
-        // las reglas pueden contrastar al menos una línea aprobada con el catálogo.
-        const promoAutorizacionIndice=pricing.lines.findIndex(l=>l.applied&&toCents(l.discount)*5>toCents(l.subtotal));
+        // Las reglas contrastan al menos una línea autorizada con el catálogo en toda venta con descuento.
+        const promoAutorizacionIndice=pricing.lines.findIndex(l=>l.applied&&l.discount>0);
         costo=+costo.toFixed(2);
         // Solo después de verificar precios y descuentos se preparan las escrituras.
         for(const {p,qty,s,stock} of lines){
@@ -931,7 +961,7 @@ const Store = (() => {
           savedMethod=requestedPayments[0].metodo;
         }
         savedQuote=q;const t=limaParts();
-        tx.set(saleRef,{...t,numero:`V-${saleRef.id.slice(0,6).toUpperCase()}`,empleadoId:u.id,empleadoNombre:`${u.nombres} ${u.apellidos}`.trim(),cajaId:caja.id,jornadaId:jornada.id,items,subtotal,descuentoTipo,descuentoValor,descuentoMonto,descuentoProductoMonto,descuentoManualMonto,descuentoManualTipo,descuentoManualValor,...(u.role!=='admin'&&toCents(descuentoMonto)*5>toCents(subtotal)?{promoAutorizacionIndice}:{}),total,costoTotal:costo,metodoPago:savedMethod,pagos:savedPayments,estado:'Completada',createdAt:firebase.firestore.FieldValue.serverTimestamp()});
+        tx.set(saleRef,{...t,numero:`V-${saleRef.id.slice(0,6).toUpperCase()}`,empleadoId:u.id,empleadoNombre:`${u.nombres} ${u.apellidos}`.trim(),cajaId:caja.id,jornadaId:jornada.id,items,subtotal,descuentoTipo,descuentoValor,descuentoMonto,descuentoProductoMonto,descuentoManualMonto,descuentoManualTipo,descuentoManualValor,...(descuentoMonto>0?{promoAutorizacionIndice}:{}),total,costoTotal:costo,metodoPago:savedMethod,pagos:savedPayments,estado:'Completada',createdAt:firebase.firestore.FieldValue.serverTimestamp()});
       });
       trackUsage('reads',state.cart.length);trackUsage('writes',1+state.cart.length*2);
       delete loadedAt[`cashSales:${caja.id}`];delete loadedAt[`journeySalesAdmin:${jornada.id}`];

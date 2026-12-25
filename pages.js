@@ -1259,10 +1259,10 @@ const Pages = {
         <div id="single-pay-area">
           <p style="font-size:0.85rem;color:var(--text-secondary);margin-bottom:0.5rem">Método de pago</p>
           <div class="pay-methods">
-            <div class="pay-method selected" data-method="Efectivo" onclick="Pages.selectPayMethod(this)"><span class="pm-icon">💵</span><span class="pm-label">Efectivo</span></div>
-            <div class="pay-method" data-method="Yape" onclick="Pages.selectPayMethod(this)"><span class="pm-icon">📱</span><span class="pm-label">Yape</span></div>
-            <div class="pay-method" data-method="Plin" onclick="Pages.selectPayMethod(this)"><span class="pm-icon">📲</span><span class="pm-label">Plin</span></div>
-            <div class="pay-method" data-method="Tarjeta" onclick="Pages.selectPayMethod(this)"><span class="pm-icon">💳</span><span class="pm-label">Tarjeta</span></div>
+            <button type="button" class="pay-method selected" data-method="Efectivo" aria-pressed="true" onclick="Pages.selectPayMethod(this)"><span class="pm-icon">💵</span><span class="pm-label">Efectivo</span></button>
+            <button type="button" class="pay-method" data-method="Yape" aria-pressed="false" onclick="Pages.selectPayMethod(this)"><span class="pm-icon">📱</span><span class="pm-label">Yape</span></button>
+            <button type="button" class="pay-method" data-method="Plin" aria-pressed="false" onclick="Pages.selectPayMethod(this)"><span class="pm-icon">📲</span><span class="pm-label">Plin</span></button>
+            <button type="button" class="pay-method" data-method="Tarjeta" aria-pressed="false" onclick="Pages.selectPayMethod(this)"><span class="pm-icon">💳</span><span class="pm-label">Tarjeta</span></button>
           </div>
         </div>
         <button type="button" class="btn btn-secondary btn-full ux-split-toggle" id="split-toggle" onclick="Pages.toggleSplitPayment()">➗ Pago por separado</button>
@@ -1278,25 +1278,16 @@ const Pages = {
           </div>
           <div class="ux-split-check" id="split-check">✅ Las dos partes suman ${Utils.formatMoney(total)}</div>
         </div>
-        <div id="sale-discount-unavailable" class="operation-status is-info ${Store.canApplyDiscount()?'hidden':''}" role="status" aria-live="polite"></div>
-        <div id="sale-discount-box" class="ux-discount-box ${Store.canApplyDiscount()?'':'hidden'}">
-          <h3>🏷️ Descuento adicional (opcional)</h3>
-          <div class="ux-split-row">
-            <div class="form-group"><label>Tipo</label><select id="sale-discount-type" onchange="Pages.updateSaleDiscount()"><option value="amount">Soles (S/)</option><option value="percent">Porcentaje (%)</option></select></div>
-            <div class="form-group"><label>Descuento</label><input id="sale-discount-value" type="number" min="0" step="0.01" value="0" oninput="Pages.updateSaleDiscount()" /></div>
-          </div>
-          <div class="ux-discount-summary" id="sale-discount-summary">Subtotal: ${Utils.formatMoney(total)} · Descuento: S/ 0.00 · Total: ${Utils.formatMoney(total)}</div>
-          <div class="ux-discount-error" id="sale-discount-error" role="alert" aria-live="polite"></div>
-          <small id="sale-manual-limit">Las promociones autorizadas pueden superar el 20%. El descuento adicional del empleado solo completa el 20% del subtotal.</small>
-        </div>
+        <div id="sale-discount-unavailable" class="operation-status is-info hidden" role="status" aria-live="polite"></div>
+        <div id="pay-quote-error" class="ux-discount-error" role="alert" aria-live="polite"></div>
       </div>
       <div class="modal-footer"><button class="btn btn-secondary" onclick="Modal.close()">Cancelar</button><button class="btn btn-amber" id="btn-confirm-pay" onclick="Pages.confirmPago()">💳 Confirmar pago</button></div>
     `);
     this.syncDiscountPolicy();
   },
   selectPayMethod(el) {
-    document.querySelectorAll('.pay-method').forEach(m => m.classList.remove('selected'));
-    el.classList.add('selected');
+    document.querySelectorAll('.pay-method').forEach(m => {m.classList.remove('selected');m.setAttribute('aria-pressed','false');});
+    el.classList.add('selected');el.setAttribute('aria-pressed','true');
   },
   toggleSplitPayment() {
     const area=document.getElementById('split-pay-area'),single=document.getElementById('single-pay-area'),btn=document.getElementById('split-toggle');
@@ -1306,31 +1297,21 @@ const Pages = {
     if(enabling)this.updateSplitPayment();
   },
   readSaleDiscount() {
-    const type=document.getElementById('sale-discount-type')?.value||'amount';
-    const raw=Store.canApplyDiscount()?Number(document.getElementById('sale-discount-value')?.value||0):0;
-    return Store.getSaleQuote(type,raw);
+    return Store.getSaleQuote('amount',0);
   },
   updateSaleDiscount() {
     const d=this.readSaleDiscount();
-    const output=document.getElementById('sale-discount-summary'),error=document.getElementById('sale-discount-error'),amount=document.getElementById('pay-final-total'),btn=document.getElementById('btn-confirm-pay');
+    const error=document.getElementById('pay-quote-error'),amount=document.getElementById('pay-final-total'),btn=document.getElementById('btn-confirm-pay');
     const auto=document.getElementById('pay-auto-discount');
-    if(auto){auto.classList.toggle('hidden',!(d.autoDiscount>0));auto.textContent=d.autoDiscount>0?`Promociones aplicadas: −${Utils.formatMoney(d.autoDiscount)} (subtotal ${Utils.formatMoney(d.subtotal)})`:'';}
-    if(output)output.textContent=`Subtotal: ${Utils.formatMoney(d.subtotal)} · Promociones: −${Utils.formatMoney(d.autoDiscount)} · Adicional: −${Utils.formatMoney(d.manualDiscount)} · Total: ${Utils.formatMoney(d.total)}`;
-    const limitHint=document.getElementById('sale-manual-limit'),manualValue=document.getElementById('sale-discount-value'),manualType=document.getElementById('sale-discount-type');
-    if(limitHint){
-      limitHint.textContent=Auth.isAdmin()?'Puedes aplicar un descuento adicional manteniendo un importe final positivo.':d.manualLimit>0?`Puedes agregar hasta ${Utils.formatMoney(d.manualLimit)} de descuento adicional, si lo necesitas.`:'La promoción autorizada se mantiene. No queda margen para descuento adicional manual del empleado.';
+    if(auto){
+      auto.classList.toggle('hidden',!(d.autoDiscount>0));
+      auto.textContent=d.autoDiscount>0?`Promoción aplicada · Ahorras ${Utils.formatMoney(d.autoDiscount)} (precio original ${Utils.formatMoney(d.subtotal)})`:'';
     }
-    if(!Auth.isAdmin()&&Number.isFinite(d.manualLimit)&&Store.canApplyDiscount()&&manualValue){
-      if(manualType?.value==='amount')manualValue.max=d.manualLimit.toFixed(2);
-      else manualValue.max=String(d.net>0?Math.min(100,d.manualLimit/d.net*100):0);
-      const noExtra=d.manualLimit<=0&&Number(manualValue.value||0)===0;
-      manualValue.disabled=noExtra;if(manualType)manualType.disabled=noExtra;
-    }else if(Auth.isAdmin()&&manualValue){manualValue.removeAttribute?.('max');manualValue.disabled=false;if(manualType)manualType.disabled=false;}
     this._paymentQuote=d;
     if(amount)amount.textContent=Utils.formatMoney(d.total);
-    const message=!d.valid?'El descuento debe ser válido y el importe final mayor que cero.':d.adminRequired&&!Auth.isAdmin()?'El descuento adicional supera el límite permitido. Mantén la promoción autorizada o solicita al administrador.':'';
+    const message=!d.valid?'El importe debe ser mayor que cero. Revisa los productos y sus precios.':'';
     if(error)error.textContent=message;
-    if(btn)btn.disabled=!!message;
+    if(btn){btn.disabled=!!message;btn.textContent=`Cobrar · ${Utils.formatMoney(d.total)}`;}
     const first=document.getElementById('split-amount-1');
     if(first){first.max=d.total.toFixed(2);if(Number(first.value)>=d.total)first.value=(d.total/2).toFixed(2);}
     this.updateSplitPayment();
@@ -1349,16 +1330,16 @@ const Pages = {
     const splitArea=document.getElementById('split-pay-area');
     const split=splitArea&&!splitArea.classList.contains('hidden');
     const discount=this.readSaleDiscount();
-    if(!this.updateSaleDiscount())return Toast.show('Revisa el descuento antes de continuar','error');
+    if(!this.updateSaleDiscount())return Toast.show('Revisa el importe antes de continuar','error');
     const total=discount.total;
     if(split){
       if(!this.updateSplitPayment())return Toast.show('Revisa los métodos y montos del pago por separado','error');
       const p1={metodo:document.getElementById('split-method-1').value,monto:+Number(document.getElementById('split-amount-1').value).toFixed(2)};
       const p2={metodo:document.getElementById('split-method-2').value,monto:+Number(document.getElementById('split-amount-2').value).toFixed(2)};
-      return confirmAction(`Subtotal ${Utils.formatMoney(discount.subtotal)} · Promociones -${Utils.formatMoney(discount.autoDiscount)} · Adicional -${Utils.formatMoney(discount.manualDiscount)} · Total ${Utils.formatMoney(total)}. Cobrar en 2 partes: ${p1.metodo} ${Utils.formatMoney(p1.monto)} + ${p2.metodo} ${Utils.formatMoney(p2.monto)}. ¿Confirmar venta?`,async()=>Pages._confirmPagoNow([p1,p2],discount),{title:'Confirmar pago por separado',confirmText:'Cobrar',danger:false,key:'venta',processingText:'Registrando venta y actualizando stock…'});
+      return confirmAction(`Subtotal ${Utils.formatMoney(discount.subtotal)} · Promociones -${Utils.formatMoney(discount.autoDiscount)} · Total ${Utils.formatMoney(total)}. Cobrar en 2 partes: ${p1.metodo} ${Utils.formatMoney(p1.monto)} + ${p2.metodo} ${Utils.formatMoney(p2.monto)}. ¿Confirmar venta?`,async()=>Pages._confirmPagoNow([p1,p2],discount),{title:'Confirmar pago por separado',confirmText:'Cobrar',danger:false,key:'venta',processingText:'Registrando venta y actualizando stock…'});
     }
     const selected=document.querySelector('.pay-method.selected'),method=selected?.getAttribute('data-method')||'Efectivo';
-    confirmAction(`Subtotal ${Utils.formatMoney(discount.subtotal)} · Promociones -${Utils.formatMoney(discount.autoDiscount)} · Adicional -${Utils.formatMoney(discount.manualDiscount)} · Total a cobrar ${Utils.formatMoney(total)} mediante ${method}. ¿Confirmar venta?`,async()=>Pages._confirmPagoNow(method,discount),{title:'Confirmar venta',confirmText:'Cobrar',danger:false,key:'venta',processingText:'Registrando venta y actualizando stock…'});
+    confirmAction(`Subtotal ${Utils.formatMoney(discount.subtotal)} · Promociones -${Utils.formatMoney(discount.autoDiscount)} · Total a cobrar ${Utils.formatMoney(total)} mediante ${method}. ¿Confirmar venta?`,async()=>Pages._confirmPagoNow(method,discount),{title:'Confirmar venta',confirmText:'Cobrar',danger:false,key:'venta',processingText:'Registrando venta y actualizando stock…'});
   },
   async _confirmPagoNow(paymentInput,discount) {
     const res = await Store.confirmSale(paymentInput,discount);
@@ -1979,13 +1960,13 @@ const Pages = {
     if(sws.A1)sws.A1.s={font:{bold:true,sz:20,color:{rgb:palette.white}},fill:{fgColor:{rgb:palette.dark}},alignment:{vertical:'center'}};
     for(const r of [15,19]){const ref='A'+(r+1);if(sws[ref])sws[ref].s={font:{bold:true,color:{rgb:palette.white}},fill:{fgColor:{rgb:palette.dark}}};}
     for(let r=5;r<=17;r++){const cell=sws['B'+(r+1)];if(cell&&cell.t==='n'&&r!==12&&r!==13)cell.z='"S/ "#,##0.00';}
-    const saleRows=[['Fecha','Hora','N° venta','Empleado','Jornada','Estado','Método de pago','Subtotal (S/)','Descuento (S/)','Promociones (S/)','Descuento adicional (S/)','Total (S/)'],...sales.map(s=>[date(s.fecha),safe(s.hora),safe(s.numero||s.id),safe(s.empleadoNombre),safe(s.jornadaId||s.cajaId),safe(s.estado),safe(Store.salePaymentLabel(s)),money(s.subtotal??s.total),money(s.descuentoMonto||0),money(s.descuentoProductoMonto||0),money(s.descuentoManualMonto??s.descuentoMonto??0),money(s.total)])];
+    const saleRows=[['Fecha','Hora','N° venta','Empleado','Jornada','Estado','Método de pago','Subtotal (S/)','Descuento (S/)','Promociones (S/)','Descuento adicional histórico (S/)','Total (S/)'],...sales.map(s=>[date(s.fecha),safe(s.hora),safe(s.numero||s.id),safe(s.empleadoNombre),safe(s.jornadaId||s.cajaId),safe(s.estado),safe(Store.salePaymentLabel(s)),money(s.subtotal??s.total),money(s.descuentoMonto||0),money(s.descuentoProductoMonto||0),money(s.descuentoManualMonto??s.descuentoMonto??0),money(s.total)])];
     const expenseRows=[['Fecha','Hora','Concepto','Categoría','Origen','Método de pago','Jornada','Importe (S/)'],...expenses.map(e=>[date(e.fecha),safe(e.hora),safe(e.concepto),safe(e.categoria),safe(e.origen),safe(e.metodoPago),safe(e.jornadaId||e.cajaId),money(e.monto)])];
     makeSheet('Ventas',saleRows,[15,12,23,27,26,17,25,19,21,22,26,19],[7,8,9,10,11]);
     makeSheet('Gastos',expenseRows,[15,12,42,24,22,22,26,19],[7]);
     makeSheet('Métodos de pago',[['Fecha','N° venta','Empleado','Método','Importe (S/)'],...payments],[15,25,28,20,19],[4]);
     const byProduct=[...prodAgg.values()].sort((a,b)=>b.amount-a.amount);
-    makeSheet('Productos vendidos',[['Producto','Categoría','Unidades vendidas','Importe bruto (S/)','Promoción (S/)','Neto antes de descuento adicional (S/)'],...byProduct.map(a=>[a.name,a.category,a.qty,money(a.amount),money(a.discount),money(a.amount-a.discount)])],[39,27,23,21,21,38],[3,4,5],[2]);
+    makeSheet('Productos vendidos',[['Producto','Categoría','Unidades vendidas','Importe bruto (S/)','Promoción (S/)','Neto tras promociones (S/)'],...byProduct.map(a=>[a.name,a.category,a.qty,money(a.amount),money(a.discount),money(a.amount-a.discount)])],[39,27,23,21,21,38],[3,4,5],[2]);
     try{XLSX.writeFile(wb,`ProyectoBarX_Reporte_${desde}_al_${hasta}.xlsx`,{compression:true});Toast.show('Reporte Excel descargado','success');}
     catch(e){Toast.show('No se pudo generar el Excel: '+(e.message||e),'error');}
   },
@@ -2098,7 +2079,7 @@ const Pages = {
         <span id="discount-policy-badge" class="badge ${p.known?(p.enabled?'badge-success':'badge-neutral'):'badge-warning'}">${p.known?(p.enabled?'Activados para todos':'Desactivados para todos'):'Pendiente de verificar'}</span>
         <button type="button" id="discount-policy-retry" class="btn btn-sm btn-secondary ${p.known?'hidden':''}" onclick="Pages.refreshDiscountPermission()">Reintentar consulta</button>
       </div>
-      <p class="ux-help">El cambio se sincroniza con todos los empleados. Las promociones individuales activadas por el administrador pueden superar el 20%. El descuento adicional manual del empleado mantiene el límite anterior.</p>
+      <p class="ux-help">El cambio se sincroniza con todos los empleados. Los empleados solo pueden aplicar automáticamente las promociones activas que configures en Inventario.</p>
     </section>`;
   },
   syncDiscountPolicy(){
@@ -2112,24 +2093,19 @@ const Pages = {
     this.refreshPromotionViews();
     if(Router.current==='productos'&&typeof App!=='undefined')App.requestRefresh?.('discount-policy');
     // El listener actualiza una venta abierta sin destruir el carrito ni cambiar el medio de pago.
-    const box=document.getElementById('sale-discount-box'),notice=document.getElementById('sale-discount-unavailable');
-    if(!box||!notice)return;
-    const allowed=Store.canApplyDiscount();
-    const value=document.getElementById('sale-discount-value'),type=document.getElementById('sale-discount-type');
-    const previous=this._paymentQuote;
-    const removed=!allowed&&(Number(value?.value||0)>0||Number(previous?.autoDiscount||0)>0);
-    box.classList.toggle('hidden',!allowed);notice.classList.toggle('hidden',allowed);
-    if(value){value.disabled=!allowed;if(!allowed)value.value='0';}if(type)type.disabled=!allowed;
-    if(removed)notice.setAttribute('data-discount-cleared','1');
-    if(allowed)notice.removeAttribute('data-discount-cleared');
-    if(!allowed){
-      notice.textContent=(notice.getAttribute('data-discount-cleared')==='1'?'El descuento se retiró. Revisa el nuevo importe a cobrar. ':'')+(p.known?'Los descuentos están desactivados por el administrador.':'El permiso de descuento aún no está confirmado. Puedes cobrar sin descuento.');
+    const notice=document.getElementById('sale-discount-unavailable');
+    if(!document.getElementById('pay-final-total'))return;
+    const allowed=Store.canApplyDiscount(),previous=this._paymentQuote;
+    if(notice){
+      notice.classList.toggle('hidden',allowed);
+      notice.textContent=allowed?'':(p.known?'Promociones desactivadas por el administrador.':'Promociones pendientes de verificar. Puedes cobrar sin descuento.');
     }
     this.updateSaleDiscount();
-    if(allowed&&previous&&previous.pricingSignature!==this._paymentQuote?.pricingSignature){
+    if(previous&&previous.pricingSignature!==this._paymentQuote?.pricingSignature){
       const el=document.getElementById('pay-price-change');
-      if(el){el.textContent='Las promociones están activas. Revisa el nuevo importe antes de cobrar.';el.classList.remove('hidden');}
+      if(el){el.textContent=allowed?'Promociones actualizadas. Revisa el importe antes de cobrar.':'La promoción ya no está activa. Revisa el nuevo importe antes de cobrar.';el.classList.remove('hidden');}
     }
+
   },
   refreshPromotionViews(){
     const panel=document.getElementById('cart-panel');
@@ -2155,7 +2131,7 @@ const Pages = {
     if(!Auth.isAdmin())return;
     const p=Store.state.discountPolicy;if(!p?.known)return Toast.show('Primero verifica el permiso global','error');
     const enabled=!p.enabled;
-    confirmAction(enabled?'Todos los empleados tendrán las promociones de producto activas autorizadas por el administrador. El descuento manual adicional mantiene su límite. ¿Activar?':'Todos los empleados dejarán de poder aplicar descuentos en nuevas ventas. Las ventas antiguas no cambiarán. ¿Desactivar?',async()=>{
+    confirmAction(enabled?'Todos los empleados tendrán las promociones de producto activas autorizadas por el administrador. No podrán cambiar el importe del descuento. ¿Activar?':'Todos los empleados dejarán de poder aplicar descuentos en nuevas ventas. Las ventas antiguas no cambiarán. ¿Desactivar?',async()=>{
       const r=await Store.setEmployeeDiscounts(enabled);
       if(r.ok){Modal.complete();Toast.show(enabled?'Descuentos activados para todos los empleados':'Descuentos desactivados para todos los empleados');}
       return r;

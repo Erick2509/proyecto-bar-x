@@ -338,9 +338,11 @@ const App = {
   },
 
   async init() {
-    await Store.load();
     this.bindLogin();
     this.bindGlobal();
+    // Los controles se conectan aun cuando Firebase rechace el perfil restaurado.
+    const form=document.getElementById('login-form');
+    await OperationUI.run('restore-session',()=>Store.load(),{container:form,message:'Comprobando tu sesión…',success:'Listo para ingresar.',requiresNetwork:false});
 
     if (Auth.isLoggedIn()) {
       this.showApp();
@@ -371,14 +373,15 @@ const App = {
       const email = document.getElementById('login-email').value.trim();
       const pass = document.getElementById('login-password').value;
       const err = document.getElementById('login-error');
+      err.classList.add('hidden');
       const res = await OperationUI.run('login',()=>Store.login(email,pass),{container:document.getElementById('login-form'),message:'Verificando tus credenciales…',success:'Identidad verificada.'});
       if(res.skipped)return;
       if (!res.ok) {
-        err.textContent = res.error;
-        err.classList.remove('hidden');
+        // OperationUI muestra el resultado junto al botón, sin duplicar el aviso.
         return;
       }
       err.classList.add('hidden');
+      document.getElementById('login-password').value='';
       this.showApp();
       this.startDayWatch();
       this.journeyReminderShown=false;

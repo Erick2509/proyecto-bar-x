@@ -1,6 +1,8 @@
-# PROYECTO BAR X — V53
+# PROYECTO BAR X — V54
 
-Interruptor individual de promoción por producto, exclusivo del administrador; porcentaje hasta 99.99% o monto fijo inferior al P.V.P.; indicadores de solo lectura para empleados sujetos al permiso global. Incluye las mejoras de stock y navegación V52. **Publica las reglas Firestore V53 junto con la web.** Ver [REVISION_V53.md](REVISION_V53.md) para instalación y pruebas.
+V54: corrige el acceso con perfiles ausentes o rechazados, separa las sesiones por pestaña y muestra errores de credenciales, perfiles, conexión y permisos. Consulta [REVISION_V54.md](REVISION_V54.md).
+
+Interruptor individual de promoción por producto, exclusivo del administrador; porcentaje hasta 99.99% o monto fijo inferior al P.V.P.; indicadores de solo lectura para empleados sujetos al permiso global. Incluye las mejoras de stock y navegación V52. **Publica las reglas Firestore V54 junto con la web.** Ver [REVISION_V53.md](REVISION_V53.md) para instalación y pruebas.
 
 # PROYECTO BAR X — V52
 

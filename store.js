@@ -53,7 +53,7 @@ const Store = (() => {
         first=false; resolve({ok:true});
         if(name==='products'){try{if(typeof Pages!=='undefined')Pages.syncProductPromotions?.();}catch(e){console.warn('Promociones:',e);}}
         if(Auth?.isLoggedIn?.() && Router?.current) App?.requestRefresh?.(name);
-      },err=>{ console.error('Firestore '+name+':',err); try{Toast.show('Error cargando '+name+': '+(err.message||err),'error')}catch(_){} if(generation===fetchGeneration)delete refs[key];resolve({ok:false,error:err.message||'No se pudo cargar '+name}); });
+      },err=>{ console.error('Firestore '+name+':',err); try{Toast.show('Error cargando '+name+': '+(err.message||err),'error')}catch(_){} if(generation===fetchGeneration)delete refs[key];resolve({ok:false,code:err.code,error:err.message||'No se pudo cargar '+name}); });
     });
   }
   async function fetchInto(name,source,{replace=false,cacheKey=null,ttl=300000,predicate=null,serverOnly=false}={}){
@@ -74,7 +74,7 @@ const Store = (() => {
         else mergeState(name,docs);
         if(snap.metadata?.fromCache||snap.metadata?.hasPendingWrites)return{ok:false,error:'Datos locales sin confirmar; revisa la conexión.'};
         loadedAt[key]=Date.now();return{ok:true,count:docs.length};
-      }catch(e){console.error('Carga '+name,e);return{ok:false,error:e.message};}
+      }catch(e){console.error('Carga '+name,e);return{ok:false,code:e.code,error:e.message};}
     })();
     pendingFetches.set(pendingKey,request);
     try{return await request;}finally{if(pendingFetches.get(pendingKey)===request)pendingFetches.delete(pendingKey);}
@@ -221,7 +221,7 @@ const Store = (() => {
       if(!refs.discountPolicy)watchDiscountPolicy();
       publishDiscountPolicy(true,policyEnabled(snap));
       return{ok:true,enabled:state.discountPolicy.enabled};
-    }catch(e){if(generation===fetchGeneration&&state.currentUser?.id===uid)publishDiscountPolicy(false);return{ok:false,error:'No se pudo verificar el permiso global. Revisa la conexión y las reglas V53.'};}
+    }catch(e){if(generation===fetchGeneration&&state.currentUser?.id===uid)publishDiscountPolicy(false);return{ok:false,error:'No se pudo verificar el permiso global. Revisa la conexión y las reglas V54.'};}
   }
   async function setEmployeeDiscounts(enabled){
     if(!requireAdminStore())return{ok:false,error:'Solo el administrador puede cambiar este permiso'};
@@ -236,7 +236,7 @@ const Store = (() => {
       });
       if(generation===fetchGeneration&&state.currentUser?.id===u.id)publishDiscountPolicy(true,enabled);
       return{ok:true,enabled};
-    }catch(e){return{ok:false,error:e?.code==='permission-denied'?'Firebase rechazó el cambio. Revisa las reglas V53 y el modo mantenimiento.':'No se pudo confirmar el cambio: '+(e?.message||'verifica la conexión')};}
+    }catch(e){return{ok:false,error:e?.code==='permission-denied'?'Firebase rechazó el cambio. Revisa las reglas V54 y el modo mantenimiento.':'No se pudo confirmar el cambio: '+(e?.message||'verifica la conexión')};}
   }
 
   let coreLoadPromise=null,coreLoadUid=null;
@@ -262,12 +262,13 @@ const Store = (() => {
       const cash=listenScoped('openCash','cashSessions',cashQuery,{predicate:x=>x.usuarioId===u.id&&x.estado==='Abierta'});
       const journeyQuery=db.collection('jornadas').where('usuarioId','==',u.id).where('estado','==','Abierta');
       const journey=listenScoped('openJourney','jornadas',journeyQuery,{predicate:x=>x.usuarioId===u.id&&x.estado==='Abierta'});
-      await Promise.all([cats,products,cash,journey]);
-      if(gen!==fetchGeneration)return;
+      const results=await Promise.all([cats,products,cash,journey]);
+      if(gen!==fetchGeneration)return{ok:false,error:'La sesión cambió'};
+      const bad=results.find(r=>r?.ok===false);if(bad)return bad;
       const legacyOpen=getOpenCash(u.id);
       if(legacyOpen&&!getOpenJourney(u.id))await ensureJourneyForOpenCash(legacyOpen);
     }
-    await bindDailyListeners(!refs.todaySales);
+    return bindDailyListeners(!refs.todaySales);
   }
   async function loadUsers(){ return fetchInto('users',db.collection('users'),{replace:true,cacheKey:'users',ttl:900000}); }
   // Hasta seis consultas simultáneas, sin requerir nuevos índices de Firestore.
@@ -428,18 +429,81 @@ const Store = (() => {
     if(page==='caja'||page==='jornadas')mergeLegacyCashAsJourneys();
     const bad=results.find(r=>r?.ok===false);return bad||{ok:true,cached:results.slice(1).every(r=>r?.cached===true)&&!results[0]?.changed};
   }
-  let profilePromise=null, profileUid=null;
-  async function loadProfile(uid){
-    if(state.currentUser?.id===uid)return state.currentUser;
-    if(profilePromise&&profileUid===uid)return profilePromise;
-    profileUid=uid;
-    profilePromise=(async()=>{const d=await db.collection('users').doc(uid).get();trackUsage('reads',1,d.exists?[{id:d.id,...d.data()}]:[]);return d.exists?normalizeUser({id:uid,...d.data()}):null;})();
-    try{return await profilePromise;}finally{profilePromise=null;}
-  }
   function stop(){fetchGeneration++;coreLoadPromise=null;coreLoadUid=null;try{if(typeof BackupManager!=='undefined')BackupManager.stopNavigationWatch?.();}catch(_){}state.discountPolicy={known:false,enabled:false};pendingFetches.clear();Object.values(refs).forEach(f=>f&&f()); Object.keys(refs).forEach(k=>delete refs[k]); Object.keys(loadedAt).forEach(k=>delete loadedAt[k]); coreLoadedFor=null; liveBusinessDate=null; validatedCashId=null;}
-  async function load(){ return new Promise(resolve=>fbAuth.onAuthStateChanged(async u=>{ if(!u){state.currentUser=null;stop();resolve();return;} const profile=await loadProfile(u.uid); if(!profile){await fbAuth.signOut();resolve();return;} state.currentUser=profile; if(!isActive(state.currentUser)){await fbAuth.signOut();state.currentUser=null;resolve();return;} await loadData(); resolve(); })); }
-  async function login(email,password){try{const c=await fbAuth.signInWithEmailAndPassword(email,password);const profile=await loadProfile(c.user.uid);if(!profile||!isActive(profile)){await fbAuth.signOut();return{ok:false,error:'Usuario inactivo o sin perfil'}}state.currentUser=profile;await loadData();return{ok:true,user:state.currentUser}}catch(e){const code=String(e?.code||'');return{ok:false,error:code==='auth/network-request-failed'?'No se pudo conectar con Firebase. Revisa tu conexión.':code==='auth/too-many-requests'?'Demasiados intentos. Espera unos minutos.':['auth/wrong-password','auth/invalid-credential','auth/user-not-found','auth/invalid-email','auth/invalid-login-credentials'].includes(code)?'Correo o contraseña incorrectos':'No se pudo iniciar sesión. Revisa tu cuenta y conexión.'}}}
-  async function logout(){cancelResetAuthorization();stop();state.users=[];state.categories=[];state.products=[];state.sales=[];state.movements=[];state.expenses=[];state.cashSessions=[];state.jornadas=[];state.cashMovements=[];state.audits=[];state.cart=[];state.currentUser=null;await fbAuth.signOut()}
+  // V54: la sesión de Auth pertenece a esta pestaña. El stock sigue sincronizado
+  // por Firestore entre navegadores y dispositivos; no se comparte el perfil.
+  function clearSession(){
+    cancelResetAuthorization();stop();
+    for(const k of ['users','categories','products','sales','movements','expenses','cashSessions','jornadas','cashMovements','audits','cart'])state[k]=[];
+    state.currentUser=null;
+  }
+  function accessError(e){
+    const code=String(e?.code||'');
+    if(code==='profile/missing')return 'Tus credenciales son válidas, pero tu cuenta no tiene perfil en el sistema. Pide al administrador que verifique tu UID en Firestore.';
+    if(code==='profile/inactive')return 'Tu cuenta está inactiva. Solicita al administrador que la reactive.';
+    if(code==='profile/role')return 'Tu perfil no tiene un rol válido. Contacta al administrador.';
+    if(code==='permission-denied'||code==='firestore/permission-denied'||/missing or insufficient permissions/i.test(String(e?.message||e?.error||'')))return 'Firebase rechazó el acceso. El administrador debe verificar tu perfil y las reglas de Firestore.';
+    if(code==='auth/network-request-failed'||code==='unavailable'||code==='deadline-exceeded'||code==='firestore/unavailable')return 'No se pudo comprobar tu acceso. Revisa tu conexión e inténtalo nuevamente.';
+    if(code==='auth/too-many-requests')return 'Demasiados intentos. Espera unos minutos y vuelve a intentar.';
+    if(code==='auth/user-disabled')return 'Tu cuenta está deshabilitada. Contacta al administrador.';
+    if(code==='auth/invalid-email')return 'Escribe tu correo electrónico completo, por ejemplo usuario@correo.com.';
+    if(['auth/wrong-password','auth/invalid-credential','auth/user-not-found','auth/invalid-login-credentials'].includes(code))return 'Correo o contraseña incorrectos.';
+    if(code==='auth/unsupported-persistence-type'||code==='auth/web-storage-unsupported'||code==='auth/operation-not-supported-in-this-environment')return 'El navegador no permite guardar una sesión independiente. Habilita el almacenamiento del sitio o prueba otro navegador.';
+    return 'No se pudo iniciar sesión. Revisa la conexión y solicita al administrador que verifique tu cuenta.';
+  }
+  function profileError(code){const e=new Error(code);e.code=code;return e;}
+  async function openSession(user){
+    // No confiar en perfiles previamente almacenados: comprobar el UID y estado en el servidor.
+    const d=await db.collection('users').doc(user.uid).get({source:'server'});
+    if(!d.exists)throw profileError('profile/missing');
+    const profile=normalizeUser({...d.data(),id:user.uid});
+    if(!isActive(profile))throw profileError('profile/inactive');
+    if(!['admin','empleado'].includes(profile.role))throw profileError('profile/role');
+    if(fbAuth.currentUser?.uid!==user.uid)throw profileError('profile/session-changed');
+    state.currentUser=profile;
+    const data=await loadData();
+    if(!data?.ok)throw Object.assign(new Error(data?.error||'No se pudieron cargar los datos de la sesión'),{code:data?.code});
+    if(fbAuth.currentUser?.uid!==user.uid||state.currentUser?.id!==user.uid)throw profileError('profile/session-changed');
+    return{ok:true,user:profile};
+  }
+  async function localSessionPersistence(){
+    await fbAuth.setPersistence(firebase.auth.Auth.Persistence.SESSION);
+  }
+  // Solo la restauración inicial utiliza el observador. Login y logout esperan su propia
+  // operación, sin duplicar lecturas ni dejar una promesa pendiente si Firestore deniega.
+  async function restoredFirebaseUser(){
+    return new Promise((resolve,reject)=>{
+      let unsubscribe;
+      const finish=(fn,value)=>{fn(value);if(unsubscribe)unsubscribe();else Promise.resolve().then(()=>unsubscribe?.());};
+      unsubscribe=fbAuth.onAuthStateChanged(u=>finish(resolve,u),e=>finish(reject,e));
+    });
+  }
+  async function failedSession(e){
+    clearSession();
+    try{if(fbAuth.currentUser)await fbAuth.signOut();}catch(signOutError){console.warn('No se pudo cerrar la sesión local:',signOutError);}
+    console.warn('Acceso no completado:',e?.code||e?.message||'Error de acceso');
+    return{ok:false,error:accessError(e)};
+  }
+  async function load(){
+    try{
+      await localSessionPersistence();
+      const user=await restoredFirebaseUser();
+      if(!user){clearSession();return{ok:true,user:null};}
+      return await openSession(user);
+    }catch(e){return failedSession(e);}
+  }
+  async function login(email,password){
+    email=String(email||'').trim();
+    if(!validEmail(email))return{ok:false,error:'Escribe tu correo electrónico completo, por ejemplo usuario@correo.com.'};
+    if(!password)return{ok:false,error:'Ingresa tu contraseña.'};
+    try{
+      clearSession();
+      await localSessionPersistence();
+      const cred=await fbAuth.signInWithEmailAndPassword(email,password);
+      return await openSession(cred.user);
+    }catch(e){return failedSession(e);}
+  }
+  async function logout(){await fbAuth.signOut();clearSession();}
   async function audit(accion,detalle){if(!state.currentUser)return;const t=limaParts();await db.collection('audits').add({...t,accion,detalle,usuarioId:state.currentUser.id,usuarioNombre:`${state.currentUser.nombres||''} ${state.currentUser.apellidos||''}`.trim(),createdAt:firebase.firestore.FieldValue.serverTimestamp()});trackUsage('writes',1)}
   async function safeAudit(accion,detalle){
     try{await audit(accion,detalle);}

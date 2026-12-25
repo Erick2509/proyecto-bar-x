@@ -185,7 +185,10 @@ service cloud.firestore {
     }
 
     match /users/{uid} {
-      allow read: if admin() || (active() && uid == request.auth.uid);
+      // Cada cuenta autenticada puede comprobar únicamente su propio perfil, incluso
+      // si no existe o está inactivo. El resto de los datos sigue exigiendo active().
+      allow get: if (signedIn() && uid == request.auth.uid) || admin();
+      allow list: if admin();
       allow create, update: if (!maintenance() || restorationWrite()) && (admin()
         && request.resource.data.keys().hasOnly(['email','role','nombres','apellidos','nombre','apellido','dni','telefono','estado'])
         && shortText(request.resource.data.email, 160)
@@ -408,7 +411,10 @@ service cloud.firestore {
     }
 
     match /cashLocks/{uid} {
-      allow read: if admin() || (active() && uid == request.auth.uid);
+      // Cada cuenta autenticada puede comprobar únicamente su propio perfil, incluso
+      // si no existe o está inactivo. El resto de los datos sigue exigiendo active().
+      allow get: if (signedIn() && uid == request.auth.uid) || admin();
+      allow list: if admin();
       allow create: if (!maintenance() || restorationWrite()) && (active()
         && uid == request.auth.uid
         && request.resource.data.usuarioId == request.auth.uid

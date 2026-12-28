@@ -1,10 +1,14 @@
-# PROYECTO BAR X — V55
+# PROYECTO BAR X — V57
+
+**V57:** vista previa de ventas confirmadas antes de cerrar la jornada, validación optimizada de promociones en las reglas de Firestore y formulario de inventario en dos columnas para PC (una en móvil). **Publica las reglas Firestore V57 junto con la web.** Consulta [REVISION_V57.md](REVISION_V57.md).
+
+V56: resumen de jornada reducido a ocho conceptos, cierre sin conteo manual, eliminación de los ingresos y retiros manuales. Consulta [REVISION_V56.md](REVISION_V56.md).
 
 V55: cobro únicamente con promociones configuradas por el administrador, sin descuento adicional manual; consultas históricas agrupadas y preparación en segundo plano para empleados. Consulta [REVISION_V55.md](REVISION_V55.md).
 
 V54: corrige el acceso con perfiles ausentes o rechazados, separa las sesiones por pestaña y muestra errores de credenciales, perfiles, conexión y permisos. Consulta [REVISION_V54.md](REVISION_V54.md).
 
-Interruptor individual de promoción por producto, exclusivo del administrador; porcentaje hasta 99.99% o monto fijo inferior al P.V.P.; indicadores de solo lectura para empleados sujetos al permiso global. Incluye las mejoras de stock y navegación V52. **Publica las reglas Firestore V55 junto con la web.** Ver [REVISION_V53.md](REVISION_V53.md) para instalación y pruebas.
+Interruptor individual de promoción por producto, exclusivo del administrador; porcentaje hasta 99.99% o monto fijo inferior al P.V.P.; indicadores de solo lectura para empleados sujetos al permiso global. Incluye las mejoras de stock y navegación V52. **Usa las reglas de la versión actual.** Ver [REVISION_V53.md](REVISION_V53.md) para instalación y pruebas.
 
 # PROYECTO BAR X — V52
 

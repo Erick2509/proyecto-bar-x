@@ -44,16 +44,16 @@ const defer=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {pro
  navigator.onLine=true;Modal.close();
  // UI de permiso y descuento: los empleados sin permiso no conservan un descuento pendiente.
  let permission=true,admin=false;
- ctx.Store={state:{discountPolicy:{known:true,enabled:true}},canApplyDiscount:()=>admin||permission,getCartTotal:()=>100,getSaleQuote:(type,value)=>({type,value,subtotal:100,autoDiscount:0,manualDiscount:value,discount:value,total:100-value,valid:value>=0&&value<100,adminRequired:value>20})};
+ ctx.Store={state:{discountPolicy:{known:true,enabled:true}},canApplyDiscount:()=>admin||permission,getCartTotal:()=>100,getSaleQuote:(type,value)=>({type,value,subtotal:100,autoDiscount:admin||permission?15:0,manualDiscount:0,discount:admin||permission?15:0,total:admin||permission?85:100,valid:value===0,pricingSignature:admin||permission?'promo':'normal'})};
  ctx.Auth={isAdmin:()=>admin};ctx.Router={};
  vm.runInContext(fs.readFileSync(__dirname+'/../pages.js','utf8')+'\nthis.Pages=Pages;',ctx);
  const P=ctx.Pages;
- for(const id of ['discount-policy-switch','discount-policy-badge','discount-policy-retry','sale-discount-box','sale-discount-unavailable','sale-discount-type','sale-discount-value','sale-discount-summary','sale-discount-error','pay-final-total','btn-confirm-pay','split-pay-area','split-amount-1','split-amount-2','split-check','split-method-1','split-method-2'])addNode(id);
- nodes['sale-discount-type'].value='percent';nodes['sale-discount-value'].value='15';nodes['split-amount-1'].value='40';nodes['split-method-1'].value='Efectivo';nodes['split-method-2'].value='Yape';
+ for(const id of ['discount-policy-switch','discount-policy-badge','discount-policy-retry','sale-discount-unavailable','pay-quote-error','pay-price-change','pay-auto-discount','pay-final-total','btn-confirm-pay','split-pay-area','split-amount-1','split-amount-2','split-check','split-method-1','split-method-2'])addNode(id);
+ nodes['split-amount-1'].value='40';nodes['split-method-1'].value='Efectivo';nodes['split-method-2'].value='Yape';
  P.syncDiscountPolicy();assert.equal(P.readSaleDiscount().total,85);assert.equal(nodes['split-amount-2'].value,'45.00');
  permission=false;ctx.Store.state.discountPolicy.enabled=false;P.syncDiscountPolicy();
- assert.equal(nodes['sale-discount-box'].classList.contains('hidden'),true);assert.equal(nodes['sale-discount-value'].value,'0');assert.equal(P.readSaleDiscount().total,100);assert.equal(nodes['split-amount-2'].value,'60.00');assert.match(nodes['sale-discount-unavailable'].textContent,/retiró/);
- admin=true;P.syncDiscountPolicy();assert.equal(nodes['sale-discount-box'].classList.contains('hidden'),false);nodes['sale-discount-value'].value='30';assert.equal(P.readSaleDiscount().total,70);
+ assert.equal(nodes['sale-discount-unavailable'].classList.contains('hidden'),false);assert.equal(P.readSaleDiscount().total,100);assert.equal(nodes['split-amount-2'].value,'60.00');assert.match(nodes['sale-discount-unavailable'].textContent,/desactivadas/);
+ admin=true;P.syncDiscountPolicy();assert.equal(nodes['sale-discount-unavailable'].classList.contains('hidden'),true);assert.equal(P.readSaleDiscount().total,85);
  console.log('PASS confirmación: indicador, bloqueo de doble clic/cierre, error persistente, reintento, éxito sin repetir y estado offline');
  console.log('PASS UI: revocación inmediata, ajuste de pago dividido y excepción del administrador');
 })().catch(e=>{console.error(e);process.exitCode=1;});

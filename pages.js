@@ -43,28 +43,24 @@ const Pages = {
     return Number.isFinite(n)?n:Number(s?.total||0)+this._saleDiscount(s);
   },
   _journeyStats(j) {
-    if(!j)return{sales:[],expenses:[],cashMovements:[],pay:{Efectivo:0,Yape:0,Plin:0,Tarjeta:0},totalSales:0,totalDiscounts:0,totalSubtotal:0,totalExpenses:0,gastosEfectivo:0,ingresos:0,retiros:0,expected:0,duration:0};
-    const sales=Store.state.sales.filter(x=>x.estado!=='Anulada'&&this._journeyMatches(x,j.id));
-    const expenses=Store.state.expenses.filter(x=>this._journeyMatches(x,j.id));
-    const cashMovements=Store.state.cashMovements.filter(x=>this._journeyMatches(x,j.id));
-    const totalDiscounts=+(sales.reduce((a,x)=>a+this._saleDiscount(x),0)).toFixed(2);
-    const totalSubtotal=+(sales.reduce((a,x)=>a+this._saleSubtotal(x),0)).toFixed(2);
-    const calc=Store.paymentTotals(sales);
-    const pay={
-      Efectivo:j.estado==='Cerrada'&&j.efectivoVentas!=null?Number(j.efectivoVentas||0):calc.Efectivo,
-      Yape:j.estado==='Cerrada'&&j.yapeVentas!=null?Number(j.yapeVentas||0):calc.Yape,
-      Plin:j.estado==='Cerrada'&&j.plinVentas!=null?Number(j.plinVentas||0):calc.Plin,
-      Tarjeta:j.estado==='Cerrada'&&j.tarjetaVentas!=null?Number(j.tarjetaVentas||0):calc.Tarjeta
-    };
-    const totalSales=j.estado==='Cerrada'&&j.totalVentas!=null?Number(j.totalVentas||0):Object.values(pay).reduce((a,b)=>a+b,0);
-    const totalExpenses=j.estado==='Cerrada'&&j.totalGastos!=null?Number(j.totalGastos||0):expenses.reduce((a,e)=>a+Number(e.monto||0),0);
-    const gastosEfectivo=j.estado==='Cerrada'&&j.gastosEfectivo!=null?Number(j.gastosEfectivo||0):expenses.filter(e=>String(e.metodoPago||'Otro')==='Efectivo').reduce((a,e)=>a+Number(e.monto||0),0);
-    const ingresos=j.estado==='Cerrada'&&j.ingresosEfectivo!=null?Number(j.ingresosEfectivo||0):cashMovements.filter(m=>m.tipo==='Ingreso').reduce((a,m)=>a+Number(m.monto||0),0);
-    const retiros=j.estado==='Cerrada'&&j.retirosEfectivo!=null?Number(j.retirosEfectivo||0):cashMovements.filter(m=>m.tipo==='Retiro').reduce((a,m)=>a+Number(m.monto||0),0);
-    const initial=Number(j.montoInicial||0);
-    const expected=j.estado==='Cerrada'&&j.efectivoEsperado!=null?Number(j.efectivoEsperado||0):initial+pay.Efectivo+ingresos-retiros-gastosEfectivo;
-    const duration=j.duracionMinutos!=null?Number(j.duracionMinutos||0):Store.journeyDurationMinutes(j);
-    return{sales,expenses,cashMovements,pay,totalDiscounts,totalSubtotal,totalSales:+totalSales.toFixed(2),totalExpenses:+totalExpenses.toFixed(2),gastosEfectivo:+gastosEfectivo.toFixed(2),ingresos:+ingresos.toFixed(2),retiros:+retiros.toFixed(2),expected:+expected.toFixed(2),duration};
+    const sales=j?Store.state.sales.filter(x=>x.estado!=='Anulada'&&this._journeyMatches(x,j.id)):[];
+    const expenses=j?Store.state.expenses.filter(x=>this._journeyMatches(x,j.id)):[];
+    const summary=Store.journeyFinancialSummary(j,sales,expenses);
+    return {...summary,sales,expenses,duration:j?.duracionMinutos!=null?Number(j.duracionMinutos):j?Store.journeyDurationMinutes(j):0};
+  },
+  // Misma presentación de ocho conceptos para todos los perfiles y estados.
+  _journeySummaryRows(st){
+    const rows=[
+      ['Efectivo inicial',st.initial],
+      ['Descuentos aplicados',st.totalDiscounts],
+      ['Efectivo',st.pay.Efectivo],
+      ['Yape/Plin',st.pay.Yape+st.pay.Plin],
+      ['Tarjeta',st.pay.Tarjeta],
+      ['Gastos',st.totalExpenses],
+      ['Total efectivo',st.totalCash,'cash'],
+      ['Total de ventas',st.totalSales,'sales']
+    ];
+    return `<div class="journey-summary" aria-label="Resumen de jornada">${rows.map(([label,amount,tone])=>`<div class="journey-summary-row${tone?' journey-summary-'+tone:''}"><span>${label}${tone==='cash'?'<small>Inicial + efectivo</small>':tone==='sales'?'<small>Efectivo + Yape/Plin + tarjeta</small>':''}</span><strong>${Utils.formatMoney(amount)}</strong></div>`).join('')}</div>`;
   },
   selectJourneyFilter(kind) {
     const map={historial:['hist-journey','hist-from','hist-to',()=>this.filterHistorial(true)],gastos:['gasto-journey','gasto-from','gasto-to',()=>this.filterGastos(true)],movimientos:['mov-journey','mov-from','mov-to',()=>this.filterMovimientos(true)]};
@@ -130,7 +126,7 @@ const Pages = {
         <button class="ux-action" onclick="Router.go('gastos')"><span>💸</span><b>Registrar gasto</b><small>Control de egresos</small></button>
         <button class="ux-action" onclick="Router.go('jornadas')"><span>🌙</span><b>Jornadas</b><small>Historial por turno</small></button>
       </div>
-      <div class="stat-cards">
+      ${jornada?`<section class="card journey-summary-card"><h3>Resumen de la jornada</h3>${this._journeySummaryRows(stats)}</section>`:`      <div class="stat-cards">
         <div class="stat-card"><div class="stat-label">💰 ${jornada?'Ventas de la jornada':'Ventas de hoy'}</div><div class="stat-value amber">${Utils.formatMoney(totalSales)}</div><div class="stat-sub">${salesBase.length} venta(s) válida(s)</div></div>
         <div class="stat-card"><div class="stat-label">💵 Efectivo</div><div class="stat-value">${Utils.formatMoney(pay.Efectivo)}</div><div class="stat-sub">Solo ventas, sin monto inicial</div></div>
         <div class="stat-card"><div class="stat-label">📱 Yape / Plin</div><div class="stat-value">${Utils.formatMoney(pay.Yape+pay.Plin)}</div><div class="stat-sub">Yape ${Utils.formatMoney(pay.Yape)} · Plin ${Utils.formatMoney(pay.Plin)}</div></div>
@@ -141,6 +137,7 @@ const Pages = {
         ${jornada?`<span>🏁 Monto inicial <strong>${Utils.formatMoney(jornada.montoInicial||caja?.montoInicial||0)}</strong></span>`:''}
         <span>⚠️ Stock bajo / agotado <strong>${low.length}</strong></span>
       </div>
+`}
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:1.25rem" class="dash-grid">
         <div class="card">
           <h3 style="margin-bottom:1rem;font-size:1.1rem">🧾 Ventas recientes ${jornada?'de la jornada':'de hoy'}</h3>
@@ -166,17 +163,18 @@ const Pages = {
     const sales=jornada?stats.sales:Store.state.sales.filter(v=>v.empleadoId===user.id&&v.estado!=='Anulada'&&v.fecha===Store.today());
     const total=jornada?stats.totalSales:sales.reduce((a,b)=>a+Number(b.total||0),0);
     const pay=jornada?stats.pay:Store.paymentTotals(sales);
-    const itemsSold=sales.reduce((s,v)=>s+(v.items||[]).reduce((a,i)=>a+Number(i.cantidad||0),0),0);
+    const itemsSold=jornada?0:sales.reduce((s,v)=>s+(v.items||[]).reduce((a,i)=>a+Number(i.cantidad||0),0),0);
     const duration=jornada?this._durationLabel(stats.duration):'';
     return `
       <div class="page-header ux-page-head"><div><h1 class="page-title">🏠 Hola, ${Utils.escapeHtml(user.nombres)}</h1><p class="ux-page-sub">${jornada?'Tu actividad en la jornada actual':'Abre una jornada para comenzar a vender'}</p></div></div>
       ${jornada?`<div class="ux-cash-banner is-open"><div><span class="ux-status-dot"></span><strong>🌙 ${Utils.escapeHtml(jornada.numero||Store.journeyNumber(jornada.id))} abierta</strong><small>Desde ${Utils.formatDate(jornada.fechaApertura||jornada.fecha)} ${Utils.formatTime(jornada.horaApertura||jornada.hora)} · ${duration}</small></div><button class="btn btn-secondary" onclick="Router.go('caja')">Ver jornada</button></div>`:
       `<div class="ux-cash-banner is-closed"><div><span class="ux-status-dot"></span><strong>No hay jornada abierta</strong><small>Debes abrir una jornada antes de vender.</small></div><button class="btn btn-primary" onclick="Router.go('caja')">Abrir jornada</button></div>`}
-      <div class="stat-cards">
+      ${jornada?`<section class="card journey-summary-card"><h3>Resumen de la jornada</h3>${this._journeySummaryRows(stats)}</section>`:`      <div class="stat-cards">
         <div class="stat-card"><div class="stat-label">💰 ${jornada?'Mis ventas de la jornada':'Mis ventas de hoy'}</div><div class="stat-value amber">${Utils.formatMoney(total)}</div><div class="stat-sub">${sales.length} venta(s)</div></div>
         <div class="stat-card"><div class="stat-label">📦 Productos vendidos</div><div class="stat-value">${itemsSold}</div><div class="stat-sub">unidades</div></div>
         <div class="stat-card"><div class="stat-label">💵 Efectivo</div><div class="stat-value">${Utils.formatMoney(pay.Efectivo)}</div><div class="stat-sub">Ventas cobradas en efectivo</div></div>
       </div>
+`}
       <div style="display:flex;gap:.75rem;flex-wrap:wrap;margin-bottom:1.5rem"><button class="btn btn-primary" onclick="Router.go('ventas')" style="padding:0.85rem 1.5rem;font-size:1rem">🛒 Nueva venta</button><button class="btn btn-secondary" onclick="Router.go('jornadas')">🌙 Mis jornadas</button></div>
       <div class="card"><h3 style="margin-bottom:.75rem">💡 Cómo funciona la jornada</h3><p class="ux-help">Tu jornada puede seguir abierta después de medianoche. Todas las ventas continúan dentro del mismo turno hasta que tú la cierres desde Caja.</p></div>
     `;
@@ -644,20 +642,22 @@ const Pages = {
         <button class="btn-icon" onclick="Modal.close()">✕</button>
       </div>
       <div class="modal-body">
-        <form id="prod-form">
+        <form id="prod-form" class="product-form-grid">
+          <section class="product-form-panel product-form-main" aria-label="Datos del producto">
+          <h3>Datos del producto</h3>
           <div class="form-group">
-            <label>1. Nombre del producto *</label>
+            <label>Nombre del producto *</label>
             <input type="text" name="nombre" required value="${Utils.escapeHtml(p?.nombre || '')}" />
           </div>
           <div class="form-group">
-            <label>2. Categoría *</label>
+            <label>Categoría *</label>
             <select name="categoriaId" required>
               ${cats.map(c => `<option value="${c.id}" ${p?.categoriaId === c.id ? 'selected' : ''}>${Utils.escapeHtml(c.nombre)}</option>`).join('')}
             </select>
           </div>
           <div class="form-row">
             <div class="form-group">
-              <label>3. Precio de compra (S/) *</label>
+              <label>Precio de compra (S/) *</label>
               <input type="number" name="precioCompra" id="product-initial-cost" oninput="Pages.updateInitialStockPreview()" step="0.01" min="0" required value="${p?.precioCompra ?? ''}" />
             </div>
             <div class="form-group">
@@ -665,6 +665,42 @@ const Pages = {
               <input type="number" name="precioVenta" id="product-promo-price" oninput="Pages.updateProductPromoPreview()" step="0.01" min="0" required value="${p?.precioVenta ?? ''}" />
             </div>
           </div>
+          ${!p ? `
+          <div class="form-row">
+            <div class="form-group">
+              <label>Stock inicial *</label>
+              <input type="number" name="stock" id="product-initial-stock" min="0" step="1" oninput="Pages.updateInitialStockPreview()" required value="0" />
+            </div>
+            <div class="form-group">
+              <label>Stock mínimo *</label>
+              <input type="number" name="stockMinimo" min="0" required value="5" />
+            </div>
+          </div>
+          <div id="initial-stock-choice" class="stock-choice hidden">
+            <label for="initial-stock-mode">¿Cómo registrar el stock inicial?</label>
+            <select id="initial-stock-mode" name="registrarGasto" onchange="Pages.updateInitialStockPreview()"><option value="con">Con gasto · registrar compra</option><option value="sin">Sin gasto · solo inventario</option></select>
+            <div id="initial-stock-preview" class="promo-preview" role="status" aria-live="polite"></div>
+          </div>` : `
+          <div class="form-group">
+            <label>Stock mínimo *</label>
+            <input type="number" name="stockMinimo" min="0" required value="${p.stockMinimo}" />
+          </div>
+          <p style="font-size:0.8rem;color:var(--text-muted);margin-bottom:1rem">Stock actual: <strong>${p.stock}</strong>. Para agregar unidades usa el botón <strong>+ Stock</strong> en Inventario; podrás elegir si se genera o no un gasto.</p>
+          `}
+          <div class="form-group">
+            <label>Descripción (opcional)</label>
+            <textarea name="descripcion" rows="2">${Utils.escapeHtml(p?.descripcion || '')}</textarea>
+          </div>
+          <div class="form-group">
+            <label>Estado</label>
+            <select name="estado">
+              <option value="Activo" ${!p || p.estado === 'Activo' ? 'selected' : ''}>Activo</option>
+              <option value="Inactivo" ${p?.estado === 'Inactivo' ? 'selected' : ''}>Inactivo</option>
+            </select>
+          </div>
+          </section>
+          <section class="product-form-panel product-form-options" aria-label="Promoción e imagen">
+          <h3>Promoción e imagen</h3>
           <fieldset class="product-promo-form">
             <legend>🏷️ Descuento del producto (opcional)</legend>
             <label class="promo-form-switch" for="product-promo-active"><span><strong>Activar promoción</strong><small id="product-promo-state">${promo.enabled?'Activada':'Desactivada'}</small></span><input type="checkbox" role="switch" id="product-promo-active" ${promo.enabled?'checked':''} onchange="Pages.updateProductPromoPreview()" /></label>
@@ -681,45 +717,13 @@ const Pages = {
             </div>
             <div id="product-promo-preview" class="promo-preview" role="status" aria-live="polite"></div>
             <button type="button" class="btn btn-secondary btn-sm" onclick="Pages.clearProductPromo()">Quitar descuento</button>
-            <small>Configura el monto o porcentaje y activa el interruptor para ofrecerlo. Puedes desactivar sin perder la configuración. Si no indicas una cantidad mínima, se aplica desde 1 unidad. Los empleados solo la reciben cuando también está activo el permiso global.</small>
+            <small>Desactiva sin borrar la configuración. Si no indicas cantidad mínima, aplica desde 1 unidad. Los empleados necesitan el permiso global activo.</small>
           </fieldset>
-          ${!p ? `
-          <div class="form-row">
-            <div class="form-group">
-              <label>4. Stock inicial *</label>
-              <input type="number" name="stock" id="product-initial-stock" min="0" step="1" oninput="Pages.updateInitialStockPreview()" required value="0" />
-            </div>
-            <div class="form-group">
-              <label>Stock mínimo *</label>
-              <input type="number" name="stockMinimo" min="0" required value="5" />
-            </div>
-          </div>
-          <div id="initial-stock-choice" class="stock-choice hidden">
-            <label for="initial-stock-mode">¿Cómo registrar el stock inicial?</label>
-            <select id="initial-stock-mode" name="registrarGasto" onchange="Pages.updateInitialStockPreview()"><option value="con">Con gasto · registrar compra</option><option value="sin">Sin gasto · solo inventario</option></select>
-            <div id="initial-stock-preview" class="promo-preview" role="status" aria-live="polite"></div>
-          </div>` : `
           <div class="form-group">
-            <label>4. Stock mínimo *</label>
-            <input type="number" name="stockMinimo" min="0" required value="${p.stockMinimo}" />
-          </div>
-          <p style="font-size:0.8rem;color:var(--text-muted);margin-bottom:1rem">Stock actual: <strong>${p.stock}</strong>. Para agregar unidades usa el botón <strong>+ Stock</strong> en Inventario; podrás elegir si se genera o no un gasto.</p>
-          `}
-          <div class="form-group">
-            <label>5. Descripción (opcional)</label>
-            <textarea name="descripcion" rows="2">${Utils.escapeHtml(p?.descripcion || '')}</textarea>
-          </div>
-          <div class="form-group">
-            <label>6. Imagen / ícono *</label>
+            <label>Imagen / ícono *</label>
             ${this._productIconPicker(p?.imagen || '📦')}
           </div>
-          <div class="form-group">
-            <label>Estado</label>
-            <select name="estado">
-              <option value="Activo" ${!p || p.estado === 'Activo' ? 'selected' : ''}>Activo</option>
-              <option value="Inactivo" ${p?.estado === 'Inactivo' ? 'selected' : ''}>Inactivo</option>
-            </select>
-          </div>
+          </section>
           <div id="prod-form-error" class="error-msg hidden"></div>
         </form>
       </div>
@@ -727,7 +731,7 @@ const Pages = {
         <button class="btn btn-secondary" onclick="Modal.close()">Cancelar</button>
         <button class="btn btn-primary" onclick="Pages.saveProducto('${id || ''}')">Guardar</button>
       </div>
-    `);
+    `,{layout:"product"});
     this.updateProductPromoPreview();
     this.updateInitialStockPreview();
   },
@@ -1510,9 +1514,7 @@ const Pages = {
   caja() {
     const u=Auth.currentUser();
     const jornada=Store.getOpenJourney(u?.id);
-    const caja=Store.getOpenCash(u?.id);
     const stats=jornada?this._journeyStats(jornada):null;
-    const montoInicial=Number(jornada?.montoInicial??caja?.montoInicial??0);
     const hoy=Store.today();
     const cruzoMedianoche=!!jornada&&(jornada.fechaApertura||jornada.fecha)!==hoy;
     const stale=!!jornada&&stats.duration>=14*60;
@@ -1526,7 +1528,7 @@ const Pages = {
       const open=j.estado==='Abierta';
       const status=open?'<span class="badge badge-success">● Abierta</span>':'<span class="badge badge-neutral">Cerrada</span>';
       const cierre=open?'—':`${Utils.formatDate(j.fechaCierre)} ${Utils.formatTime(j.horaCierre||'')}`;
-      const diff=open?'<span class="badge badge-warning">Pendiente</span>':Math.abs(Number(j.diferencia||0))<0.005?'<span class="badge badge-success">S/ 0.00</span>':`<span class="badge ${Number(j.diferencia||0)<0?'badge-danger':'badge-warning'}">${Number(j.diferencia||0)>0?'+':''}${Utils.formatMoney(j.diferencia||0)}</span>`;
+
       return `<tr class="${open?'ux-cash-row-open':''}">
         <td data-label="Jornada"><strong>${Utils.escapeHtml(j.numero||Store.journeyNumber(j.id))}</strong></td>
         <td data-label="Apertura">${Utils.formatDate(j.fechaApertura||j.fecha)} ${Utils.formatTime(j.horaApertura||j.hora)}</td>
@@ -1536,10 +1538,9 @@ const Pages = {
         <td data-label="Gastos">${Utils.formatMoney(st.totalExpenses)}</td>
         <td data-label="Duración">${this._durationLabel(st.duration)}</td>
         <td data-label="Estado">${status}<small class="ux-cash-closed-at">${cierre}</small></td>
-        <td data-label="Diferencia">${diff}</td>
         <td data-label="Acciones"><button class="btn btn-sm btn-secondary" onclick="Pages.viewJornada('${j.id}')">👁️ Ver</button></td>
       </tr>`;
-    }).join('')||'<tr><td colspan="10">Todavía no hay jornadas registradas</td></tr>';
+    }).join('')||'<tr><td colspan="9">Todavía no hay jornadas registradas</td></tr>';
 
     return `<div class="page-header ux-page-head">
       <div><h1 class="page-title">🌙 Jornada y Caja</h1><p class="ux-page-sub">Una jornada puede empezar hoy y terminar mañana. No se cierra automáticamente a medianoche.</p></div>
@@ -1558,45 +1559,18 @@ const Pages = {
     </div>
 
     ${jornada?`
-      <div class="stat-cards ux-payment-summary">
-        <div class="stat-card"><div class="stat-label">💰 Ventas de la jornada</div><div class="stat-value amber">${Utils.formatMoney(stats.totalSales)}</div><div class="stat-sub">${stats.sales.length} venta(s) válida(s)</div></div>
-        <div class="stat-card"><div class="stat-label">🏷️ Descuentos de la jornada</div><div class="stat-value">${Utils.formatMoney(stats.totalDiscounts)}</div><div class="stat-sub">No se consideran gastos ni dinero cobrado</div></div>
-        <div class="stat-card"><div class="stat-label">💵 Efectivo de ventas</div><div class="stat-value">${Utils.formatMoney(stats.pay.Efectivo)}</div><div class="stat-sub">No incluye monto inicial</div></div>
-        <div class="stat-card"><div class="stat-label">📱 Yape / Plin</div><div class="stat-value">${Utils.formatMoney(stats.pay.Yape+stats.pay.Plin)}</div><div class="stat-sub">Yape ${Utils.formatMoney(stats.pay.Yape)} · Plin ${Utils.formatMoney(stats.pay.Plin)}</div></div>
-        <div class="stat-card"><div class="stat-label">💳 Tarjeta</div><div class="stat-value">${Utils.formatMoney(stats.pay.Tarjeta)}</div><div class="stat-sub">Pagos con tarjeta</div></div>
-        <div class="stat-card"><div class="stat-label">💸 Gastos de la jornada</div><div class="stat-value">${Utils.formatMoney(stats.totalExpenses)}</div><div class="stat-sub">En efectivo: ${Utils.formatMoney(stats.gastosEfectivo)}</div></div>
-      </div>
-      <div class="ux-cash-layout">
-        <div class="card ux-cash-action">
-          <div class="ux-section-head"><div><h3>💵 Control de efectivo</h3><p>El monto inicial se mantiene separado de las ventas.</p></div></div>
-          <div class="ux-money-row"><span>🏁 Monto inicial</span><strong>${Utils.formatMoney(montoInicial)}</strong></div>
-          <div class="ux-money-row"><span>➕ Ventas en efectivo</span><strong>${Utils.formatMoney(stats.pay.Efectivo)}</strong></div>
-          <div class="ux-money-row"><span>➕ Ingresos adicionales</span><strong>${Utils.formatMoney(stats.ingresos)}</strong></div>
-          <div class="ux-money-row"><span>➖ Retiros de caja</span><strong>${Utils.formatMoney(stats.retiros)}</strong></div>
-          <div class="ux-money-row"><span>➖ Gastos pagados en efectivo</span><strong>${Utils.formatMoney(stats.gastosEfectivo)}</strong></div>
-          <div class="ux-money-row ux-money-total"><span>EFECTIVO ESPERADO</span><strong>${Utils.formatMoney(stats.expected)}</strong></div>
-          <div class="ux-cash-move-actions">
-            <button class="btn btn-secondary" onclick="Pages.openCashMovementForm('Ingreso')">➕ Ingreso de efectivo</button>
-            <button class="btn btn-secondary" onclick="Pages.openCashMovementForm('Retiro')">➖ Retiro de efectivo</button>
-          </div>
-          <hr style="border-color:var(--border);margin:1.25rem 0">
-          <h3>🔒 Finalizar jornada</h3>
-          <p class="ux-help ux-help-prominent">Hazlo solo cuando termine realmente la atención del bar. No necesitas cerrar a medianoche.</p>
-          <label class="form-label">Efectivo real contado al cierre</label>
-          <input id="cash-real" class="form-control" type="number" min="0" step="0.01" placeholder="0.00" inputmode="decimal" required>
-          <p class="ux-help">Ingresa el efectivo que realmente contaste (puede ser cero). El sistema verificará los saldos con Firebase antes del cierre.</p>
-          <button id="btn-close-cash" class="btn btn-danger btn-full" onclick="Pages.closeCash()">Finalizar jornada y cerrar caja</button>
+      <section class="card journey-summary-card">
+        <h3>Resumen de la jornada</h3>
+        ${this._journeySummaryRows(stats)}
+        <div class="journey-close-action">
+          <button id="btn-close-cash" class="btn btn-danger btn-full" onclick="Pages.closeCash()">Finalizar jornada</button>
         </div>
-        <div class="card ux-cash-action">
-          <div class="ux-section-head"><div><h3>🧾 Actividad de caja</h3><p>Ingresos y retiros de efectivo de esta jornada.</p></div></div>
-          ${stats.cashMovements.length?`<div class="ux-cash-movement-list">${[...stats.cashMovements].sort((a,b)=>(`${b.fecha}${b.hora}`).localeCompare(`${a.fecha}${a.hora}`)).map(m=>`<div class="ux-cash-movement"><span>${m.tipo==='Ingreso'?'➕':'➖'} ${Utils.escapeHtml(m.concepto)}</span><strong class="${m.tipo==='Ingreso'?'positive':'negative'}">${m.tipo==='Ingreso'?'+':'-'}${Utils.formatMoney(m.monto)}</strong><small>${Utils.formatDate(m.fecha)} ${Utils.formatTime(m.hora)}</small></div>`).join('')}</div>`:Components.empty('💵','Todavía no hay ingresos ni retiros adicionales')}
-        </div>
-      </div>
+      </section>
     `:`
       <div class="card ux-cash-action ux-open-journey-card">
         <h3>▶️ Abrir nueva jornada</h3>
-        <p class="ux-help ux-help-prominent">La jornada agrupará ventas, gastos, movimientos de inventario y caja desde la apertura hasta el cierre, aunque cruce medianoche.</p>
-        <label class="form-label">Monto inicial en efectivo</label>
+        <p class="ux-help ux-help-prominent">La jornada agrupa ventas y gastos hasta que la finalices, aunque cruce medianoche.</p>
+        <label class="form-label">Efectivo inicial</label>
         <input id="cash-initial" class="form-control" type="number" min="0" step="0.01" value="0">
         <p class="ux-help">Este dinero es solo el fondo de apertura y <strong>no suma como venta</strong>.</p>
         <button id="btn-open-cash" class="btn btn-primary btn-full" onclick="Pages.openCash()">Abrir jornada y comenzar</button>
@@ -1605,7 +1579,7 @@ const Pages = {
 
     <div class="card ux-cash-history-card">
       <div class="ux-section-head ux-cash-history-head"><div><h3>📚 Jornadas recientes</h3><p>Cada fila representa un turno completo del bar.</p></div><span class="ux-history-count">${history.length} registro${history.length===1?'':'s'}</span></div>
-      <div class="table-wrap ux-cash-history"><table><thead><tr><th>Jornada</th><th>Apertura</th><th>Responsable</th><th>Ventas netas</th><th>Descuentos</th><th>Gastos</th><th>Duración</th><th>Estado / cierre</th><th>Diferencia</th><th></th></tr></thead><tbody id="cash-tbody">${historyRows}</tbody></table></div>
+      <div class="table-wrap ux-cash-history"><table><thead><tr><th>Jornada</th><th>Apertura</th><th>Responsable</th><th>Ventas netas</th><th>Descuentos</th><th>Gastos</th><th>Duración</th><th>Estado / cierre</th><th></th></tr></thead><tbody id="cash-tbody">${historyRows}</tbody></table></div>
     </div>`;
   },
 
@@ -1643,71 +1617,70 @@ const Pages = {
     dialog.querySelectorAll('button,input').forEach(el=>{el.disabled=busy;});
   },
 
-  closeCash(){
-    const input=document.getElementById('cash-real'),raw=input?.value?.trim()||'',v=Number(raw);
-    if(!raw||!Number.isFinite(v)||v<0||v>1e9||Math.abs(v*100-Math.round(v*100))>0.00001){input?.focus();return Toast.show('Ingresa el monto real contado, con hasta dos decimales. Si no hay efectivo, escribe 0.','error',5000);}
+  _closePreviewRows(summary){
+    const pay=summary.pay;
+    const rows=[['Efectivo',pay.Efectivo],['Yape / Plin',Number(pay.Yape||0)+Number(pay.Plin||0)],['Tarjeta',pay.Tarjeta],['Monto total de venta',summary.totalSales]];
+    return '<div class="close-preview-summary">'+rows.map(([label,value],index)=>'<div class="close-preview-row'+(index===3?' close-preview-total':'')+'"><span>'+label+'</span><strong>'+Utils.formatMoney(value)+'</strong></div>').join('')+'</div>';
+  },
+
+  async closeCash(){
     const j=Store.getOpenJourney();
     if(!j)return Toast.show('No tienes una jornada abierta. Actualiza la página.','error');
     Modal.open(`
       <div class="modal-header"><h2>Finalizar jornada</h2><button class="btn-icon" onclick="Modal.close()" aria-label="Cerrar">✕</button></div>
       <div class="modal-body">
-        <div class="operation-summary"><span>Jornada ${Utils.escapeHtml(j.numero||Store.journeyNumber(j.id))}</span><small>Efectivo contado</small><strong>${Utils.formatMoney(v)}</strong></div>
-        <p class="ux-help">Se verificarán todas las operaciones de la jornada, incluso después de medianoche. No se borrará ninguna venta.</p>
-        <div id="operation-status" class="operation-status is-info" role="status" aria-live="polite">Confirma cuando hayas terminado de atender.</div>
+        <p>Revisa las ventas de <strong>${Utils.escapeHtml(j.numero||Store.journeyNumber(j.id))}</strong> antes de finalizar.</p>
+        <div id="close-preview-data" aria-live="polite"></div>
+        <div id="operation-status" class="operation-status is-info" role="status" aria-live="polite">Consultando ventas…</div>
+        <button id="close-preview-retry" class="btn btn-secondary btn-sm" hidden>Volver a consultar</button>
         <div id="operation-progress" class="operation-progress" hidden><progress max="3" value="0" aria-label="Avance del cierre"></progress><span class="operation-progress-label"></span></div>
       </div>
-      <div class="modal-footer operation-footer"><button class="btn btn-secondary" onclick="Modal.close()">Volver</button><button id="close-journey-confirm" class="btn btn-primary">Confirmar cierre</button></div>
+      <div class="modal-footer operation-footer"><button class="btn btn-secondary" onclick="Modal.close()">Volver</button><button id="close-journey-confirm" class="btn btn-primary" disabled>Confirmar cierre</button></div>
     `,{staticBackdrop:true});
-    document.getElementById('close-journey-confirm').onclick=async()=>{
-      if(Modal.busy)return;
+    const confirmButton=document.getElementById('close-journey-confirm'),panel=document.getElementById('close-preview-data'),retry=document.getElementById('close-preview-retry');
+    if(!confirmButton||!panel||!retry)return;
+    let signature=null,loading=false;
+    confirmButton.disabled=true;
+    const stillOpen=()=>document.getElementById('close-preview-data')===panel;
+    const showSummary=r=>{panel.innerHTML=this._closePreviewRows(r.summary);signature=r.signature;confirmButton.disabled=false;};
+    const loadPreview=async()=>{
+      if(loading||!stillOpen())return;
+      loading=true;signature=null;confirmButton.disabled=true;retry.hidden=true;panel.innerHTML='';
+      this._operationStatus('Consultando ventas en Firebase…','info',true);
+      let r;
+      try{r=await Store.previewJourneyClose(j.id);}catch(e){r={ok:false,error:'No se pudo consultar las ventas. Revisa tu conexión.'};}
+      loading=false;
+      if(!stillOpen())return;
+      if(r.ok){showSummary(r);this._operationStatus('Ventas verificadas. Confirma cuando estés listo.','success');}
+      else{this._operationStatus(r.error,'error');retry.hidden=false;}
+    };
+    retry.onclick=loadPreview;
+    confirmButton.onclick=async()=>{
+      if(Modal.busy||!signature||loading)return;
       this._operationBusy(true);
       this._operationStatus('Iniciando el cierre…','info',true);
       try{
-        const r=await Store.closeCash(v,p=>{
+        const r=await Store.closeCash(p=>{
           this._operationStatus(p.message,'info',true);
           this._operationProgress(p.step-1,p.total,`Paso ${p.step} de ${p.total}`);
-        },j.id);
+        },j.id,signature);
         this._operationBusy(false);
-        if(!r.ok){this._operationStatus(r.error+' Si el problema persiste, revisa la conexión o las reglas V49.','error');return;}
+        if(!r.ok){
+          const bar=document.getElementById('operation-progress');if(bar)bar.hidden=true;
+          if(r.requiresReview){showSummary(r);this._operationStatus(r.error,'info');}
+          else{signature=null;confirmButton.disabled=true;retry.hidden=false;this._operationStatus(r.error,'error');}
+          return;
+        }
         Modal.open(`
           <div class="modal-header"><h2>✓ Jornada finalizada</h2><button class="btn-icon" onclick="Modal.close();Router.go('jornadas')" aria-label="Cerrar">✕</button></div>
           <div class="modal-body">
             <div class="operation-status is-success" role="status">Cierre guardado correctamente en Firebase.</div>
-            <div class="operation-summary"><span>${Utils.escapeHtml(r.numero)}</span><small>Ventas netas</small><strong>${Utils.formatMoney(r.totalVentasDia)}</strong></div>
-            <div class="detail-row"><span>Efectivo esperado</span><strong>${Utils.formatMoney(r.esperado)}</strong></div>
-            <div class="detail-row"><span>Efectivo contado</span><strong>${Utils.formatMoney(r.real)}</strong></div>
-            <div class="detail-row"><span>Diferencia de caja</span><strong>${Utils.formatMoney(r.diferencia)}</strong></div>
-            <p class="ux-help">${Math.abs(r.diferencia)<0.005?'La caja cuadra correctamente.':r.diferencia>0?'Se registró un sobrante de efectivo.':'Se registró un faltante de efectivo.'} Puedes ver el cierre en Mis jornadas.</p>
+            ${this._journeySummaryRows(r.summary)}
           </div><div class="modal-footer"><button class="btn btn-primary" onclick="Modal.close();Router.go('jornadas')">Ver jornadas</button></div>
         `,{staticBackdrop:true});
-      }catch(e){this._operationBusy(false);this._operationStatus(e?.message||'No se pudo confirmar el cierre. Revisa la jornada antes de reintentar.','error');}
+      }catch(e){this._operationBusy(false);signature=null;confirmButton.disabled=true;retry.hidden=false;this._operationStatus('No se pudo confirmar el cierre. Comprueba la jornada antes de reintentar.','error');}
     };
-  },
-
-  openCashMovementForm(tipo='Ingreso'){
-    if(!Store.getOpenJourney())return Toast.show('Primero abre una jornada','error');
-    if(!['Ingreso','Retiro'].includes(tipo))return;
-    Modal.open(`
-      <div class="modal-header"><h2>${tipo==='Ingreso'?'➕ Ingreso de efectivo':'➖ Retiro de efectivo'}</h2><button class="btn-icon" onclick="Modal.close()">✕</button></div>
-      <div class="modal-body">
-        <p class="ux-help">${tipo==='Ingreso'?'Úsalo para sencillo u otro dinero que entra a la caja sin ser una venta.':'Úsalo cuando retires dinero físico de la caja durante la jornada.'}</p>
-        <div class="form-group"><label>Motivo *</label><input id="cash-move-concept" type="text" maxlength="160" placeholder="${tipo==='Ingreso'?'Ej. Sencillo adicional':'Ej. Retiro para resguardo'}"></div>
-        <div class="form-group"><label>Monto (S/) *</label><input id="cash-move-amount" type="number" min="0.01" step="0.01" placeholder="0.00"></div>
-      </div>
-      <div class="modal-footer"><button class="btn btn-secondary" onclick="Modal.close()">Cancelar</button><button class="btn ${tipo==='Ingreso'?'btn-primary':'btn-danger'}" onclick="Pages.saveCashMovement('${tipo}')">Registrar ${tipo.toLowerCase()}</button></div>
-    `);
-  },
-
-  async saveCashMovement(tipo){
-    const concepto=(document.getElementById('cash-move-concept')?.value||'').trim();
-    const monto=Number(document.getElementById('cash-move-amount')?.value);
-    if(!concepto||!Number.isFinite(monto)||monto<=0)return Toast.show('Completa motivo y monto válido','error');
-    return confirmAction(`${tipo==='Ingreso'?'Ingresar':'Retirar'} ${Utils.formatMoney(monto)}. Motivo: ${concepto}. ¿Confirmar?`,async()=>{
-      const r=await Store.addCashMovement({tipo,monto,concepto});
-      Toast.show(r.ok?`${tipo} registrado`:r.error,r.ok?'success':'error');
-      if(r.ok){Modal.complete();Router.go('caja')}
-      return r;
-    },{title:`Confirmar ${tipo.toLowerCase()}`,confirmText:'Confirmar',danger:tipo==='Retiro',key:'cash-move',processingText:'Registrando movimiento de efectivo…'});
+    await loadPreview();
   },
 
   jornadas() {
@@ -1764,45 +1737,26 @@ const Pages = {
   },
 
   async viewJornada(id){
-    const j=Store.state.jornadas.find(x=>x.id===id);if(!j)return Toast.show('Jornada no encontrada','error');
+    let j=Store.state.jornadas.find(x=>x.id===id);
+    if(!j||!Auth.isAdmin()&&j.usuarioId!==Auth.currentUser()?.id)return Toast.show('Jornada no encontrada','error');
     let incomplete=false;
     if(Store.loadJourneyDetail){
-      const page=Router.current;
-      if(Modal.open(`<div class="modal-header"><h2>🌙 ${Utils.escapeHtml(j.numero||Store.journeyNumber(j.id))}</h2><button class="btn-icon" onclick="Modal.close()" aria-label="Cerrar">✕</button></div><div class="modal-body"><div id="journey-loading-panel" class="ux-data-loading" role="status"><div class="spinner-border spinner-border-sm" aria-hidden="true"></div><span>Consultando detalle de la jornada…</span></div></div><div class="modal-footer"><button class="btn btn-secondary" onclick="Modal.close()">Cancelar</button></div>`)===false)return;
+      const page=Router.current,uid=Auth.currentUser()?.id;
+      if(Modal.open(`<div class="modal-header"><h2>🌙 ${Utils.escapeHtml(j.numero||Store.journeyNumber(j.id))}</h2><button class="btn-icon" onclick="Modal.close()" aria-label="Cerrar">✕</button></div><div class="modal-body"><div id="journey-loading-panel" class="ux-data-loading" role="status"><div class="spinner-border spinner-border-sm" aria-hidden="true"></div><span>Consultando resumen…</span></div></div><div class="modal-footer"><button class="btn btn-secondary" onclick="Modal.close()">Cerrar</button></div>`)===false)return;
       const panel=document.getElementById('journey-loading-panel');
       try{const r=await Store.loadJourneyDetail(id);incomplete=!!r&&!r.ok;}catch(e){incomplete=true;}
       if(!panel||document.getElementById('journey-loading-panel')!==panel)return;
-      if(Router.current!==page){Modal.close();return;}
+      if(Router.current!==page||Auth.currentUser()?.id!==uid){Modal.close();return;}
+      j=Store.state.jornadas.find(x=>x.id===id)||j;
     }
     const st=this._journeyStats(j);
-    const diff=j.estado==='Cerrada'?Number(j.diferencia||0):null;
-    const names=(Array.isArray(j.empleadoNombres)&&j.empleadoNombres.length?j.empleadoNombres:[j.usuarioNombre]).filter(Boolean);
     Modal.open(`
-      <div class="modal-header"><h2>🌙 ${Utils.escapeHtml(j.numero||Store.journeyNumber(j.id))}</h2><button class="btn-icon" onclick="Modal.close()">✕</button></div>
+      <div class="modal-header"><h2>🌙 ${Utils.escapeHtml(j.numero||Store.journeyNumber(j.id))}</h2><button class="btn-icon" onclick="Modal.close()" aria-label="Cerrar">✕</button></div>
       <div class="modal-body">
-        ${incomplete?`<div class="alert alert-warning" role="status">No se pudieron confirmar todos los datos de esta jornada. Los importes cargados podrían estar incompletos. <button class="btn btn-secondary btn-sm" onclick="Pages.viewJornada('${j.id}')">Reintentar</button></div>`:''}
-        <div class="detail-row"><span class="dr-label">Estado</span><span class="dr-value">${j.estado==='Abierta'?'🟢 ABIERTA':'✅ CERRADA'}</span></div>
-        <div class="detail-row"><span class="dr-label">Apertura</span><span class="dr-value">${Utils.formatDate(j.fechaApertura||j.fecha)} ${Utils.formatTime(j.horaApertura||j.hora)}</span></div>
-        <div class="detail-row"><span class="dr-label">Cierre</span><span class="dr-value">${j.estado==='Cerrada'?`${Utils.formatDate(j.fechaCierre)} ${Utils.formatTime(j.horaCierre||'')}`:'Todavía abierta'}</span></div>
-        <div class="detail-row"><span class="dr-label">Duración</span><span class="dr-value">${this._durationLabel(st.duration)}</span></div>
-        <div class="detail-row"><span class="dr-label">Responsable / empleados</span><span class="dr-value">${Utils.escapeHtml(names.join(', ')||'—')}</span></div>
-        <hr style="border-color:var(--border)">
-        <div class="detail-row"><span class="dr-label">Subtotal antes de descuentos (ventas cargadas)</span><span class="dr-value">${Utils.formatMoney(st.totalSubtotal)}</span></div>
-        <div class="detail-row"><span class="dr-label">Descuentos aplicados (ventas cargadas)</span><span class="dr-value">−${Utils.formatMoney(st.totalDiscounts)}</span></div>
-        <div class="detail-row"><span class="dr-label">Ventas netas / cobradas</span><span class="dr-value">${Utils.formatMoney(st.totalSales)}</span></div>
-        <div class="detail-row"><span class="dr-label">Efectivo</span><span class="dr-value">${Utils.formatMoney(st.pay.Efectivo)}</span></div>
-        <div class="detail-row"><span class="dr-label">Yape / Plin</span><span class="dr-value">${Utils.formatMoney(st.pay.Yape+st.pay.Plin)}</span></div>
-        <div class="detail-row"><span class="dr-label">Tarjeta</span><span class="dr-value">${Utils.formatMoney(st.pay.Tarjeta)}</span></div>
-        <div class="detail-row"><span class="dr-label">Gastos</span><span class="dr-value">${Utils.formatMoney(st.totalExpenses)}</span></div>
-        <hr style="border-color:var(--border)">
-        <div class="detail-row"><span class="dr-label">Monto inicial</span><span class="dr-value">${Utils.formatMoney(j.montoInicial||0)}</span></div>
-        <div class="detail-row"><span class="dr-label">Ingresos de efectivo</span><span class="dr-value">${Utils.formatMoney(st.ingresos)}</span></div>
-        <div class="detail-row"><span class="dr-label">Retiros de efectivo</span><span class="dr-value">${Utils.formatMoney(st.retiros)}</span></div>
-        <div class="detail-row"><span class="dr-label">Gastos en efectivo</span><span class="dr-value">${Utils.formatMoney(st.gastosEfectivo)}</span></div>
-        <div class="detail-row"><span class="dr-label">Efectivo esperado</span><span class="dr-value"><strong>${Utils.formatMoney(st.expected)}</strong></span></div>
-        ${j.estado==='Cerrada'?`<div class="detail-row"><span class="dr-label">Efectivo contado</span><span class="dr-value">${Utils.formatMoney(j.efectivoReal||0)}</span></div><div class="detail-row"><span class="dr-label">Diferencia</span><span class="dr-value"><strong>${diff>0?'+':''}${Utils.formatMoney(diff)}</strong></span></div>`:''}
+        ${incomplete?`<div class="alert alert-warning" role="status">No se pudieron verificar todos los datos. Los importes podrían estar incompletos. <button class="btn btn-secondary btn-sm" onclick="Pages.viewJornada('${Utils.escapeHtml(j.id)}')">Reintentar</button></div>`:''}
+        ${this._journeySummaryRows(st)}
       </div>
-      <div class="modal-footer">${j.estado==='Abierta'&&j.usuarioId===Auth.currentUser()?.id?'<button class="btn btn-primary" onclick="Modal.close();Router.go(\'caja\')">Ir a la jornada actual</button>':''}<button class="btn btn-secondary" onclick="Modal.close()">Cerrar</button></div>
+      <div class="modal-footer"><button class="btn btn-secondary" onclick="Modal.close()">Cerrar</button></div>
     `);
   },
 

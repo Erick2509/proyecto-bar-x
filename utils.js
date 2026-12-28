@@ -70,6 +70,7 @@ const Modal = {
     if(this.busy||(typeof OperationUI!=='undefined'&&OperationUI.active&&!OperationUI.active.inModal))return false;
     const overlay = document.getElementById('modal-overlay');
     const modal = document.getElementById('modal');
+    modal.classList?.toggle?.("modal-product-wide", options.layout === "product");
     modal.innerHTML = html;
     overlay.classList.remove('hidden');
     // Los modales de confirmación pueden usar fondo estático.
@@ -82,6 +83,7 @@ const Modal = {
   close() {
     if(this.busy)return;
     document.getElementById('modal-overlay').classList.add('hidden');
+    document.getElementById('modal').classList?.remove?.('modal-product-wide');
     document.getElementById('modal').innerHTML = '';
     // Si Firestore recibió cambios mientras el usuario estaba dentro de un modal,
     // refrescar recién al cerrarlo para no destruir formularios o confirmaciones.

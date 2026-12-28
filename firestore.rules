@@ -5,6 +5,7 @@ service cloud.firestore {
     function myPath() { return /databases/$(database)/documents/users/$(request.auth.uid); }
     function hasProfile() { return signedIn() && exists(myPath()); }
     function me() { return get(myPath()); }
+    function activeProfile(p) { return p.estado in ['activo','Activo'] && p.role in ['admin','empleado']; }
     function active() { return hasProfile() && (me().data.estado == 'activo' || me().data.estado == 'Activo'); }
     function admin() { return active() && me().data.role == 'admin'; }
     function positiveNumber(v) { return (v is int || v is float) && v >= 0; }
@@ -69,7 +70,7 @@ service cloud.firestore {
       let p = get(/databases/$(database)/documents/products/$(item.productoId)).data;
       let fixed = p.get('descuentoMontoUnitario', 0);
       let pct = p.get('descuentoPorcentaje', 0);
-      let expected = fixed > 0 ? item.cantidad * fixed : item.subtotal * pct / 100;
+      let expected = fixed > 0 ? item.cantidad * fixed : item.subtotal * pct / 100.0;
       return p.estado == 'Activo'
         && p.get('descuentoActivo', true) == true
         && (fixed > 0 || pct > 0)
@@ -102,6 +103,50 @@ service cloud.firestore {
     function cashPath(id) { return /databases/$(database)/documents/cashSessions/$(id); }
     function journeyPath(id) { return /databases/$(database)/documents/jornadas/$(id); }
     function lockPath(uid) { return /databases/$(database)/documents/cashLocks/$(uid); }
+
+    // V57: una lectura por documento de contexto. Las reglas de Firestore limitan
+    // las llamadas de acceso por escritura (10) y por operación atómica (20).
+    // Un get inexistente o inválido hace fallar la condición sin conceder acceso.
+    function validSaleContext(d) {
+      let profile = get(myPath()).data;
+      let cash = get(cashPath(d.cajaId)).data;
+      let journey = get(journeyPath(d.jornadaId)).data;
+      let lock = get(lockPath(request.auth.uid)).data;
+      return activeProfile(profile)
+        && cash.usuarioId == request.auth.uid && cash.estado == 'Abierta'
+        && journey.usuarioId == request.auth.uid && journey.estado == 'Abierta'
+        && lock.usuarioId == request.auth.uid && lock.estado == 'Abierta'
+        && lock.cajaId == d.cajaId && lock.jornadaId == d.jornadaId
+        && ((d.descuentoMonto == 0 && d.total == d.subtotal)
+          || ((profile.role == 'admin' || employeeDiscountsEnabled()) && approvedPromotionIndex(d)));
+    }
+    function validProductUpdate() {
+      let profile = get(myPath()).data;
+      return activeProfile(profile)
+        && ((profile.role == 'admin' && validPromotionData(request.resource.data))
+          || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock'])
+            && nonNegativeInt(request.resource.data.stock)
+            && request.resource.data.stock < resource.data.stock));
+    }
+    function validEmployeeSaleMovement(d) {
+      let journey = get(journeyPath(d.jornadaId)).data;
+      return journey.usuarioId == request.auth.uid && journey.estado == 'Abierta'
+        && shortText(d.productoId, 120) && d.productoId.size() > 0
+        && shortText(d.productoNombre, 160) && positiveInt(d.cantidad)
+        && nonNegativeInt(d.stockAnterior) && nonNegativeInt(d.stockNuevo)
+        && d.stockNuevo < d.stockAnterior
+        && d.stockAnterior - d.stockNuevo == d.cantidad
+        && shortText(d.motivo, 300);
+    }
+    function validMovementWrite(d) {
+      let profile = get(myPath()).data;
+      return activeProfile(profile)
+        && (profile.role == 'admin' || (d.usuarioId == request.auth.uid
+          && d.tipo == 'Venta'
+          && validDate(d.fecha) && validTime(d.hora)
+          && d.jornadaId is string && d.cajaId == d.jornadaId
+          && validEmployeeSaleMovement(d)));
+    }
 
     // Autorización temporal para recrear documentos históricos inexistentes.
     // Solo administradores activos; no concede update/delete ni permisos a empleados.
@@ -229,10 +274,7 @@ service cloud.firestore {
         && shortText(request.resource.data.imagen, 80)
         && validStatus(request.resource.data.estado)
         && validPromotionData(request.resource.data));
-      allow update: if (!maintenance() || restorationWrite()) && ((admin() && validPromotionData(request.resource.data)) || (active()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['stock'])
-        && nonNegativeInt(request.resource.data.stock)
-        && request.resource.data.stock < resource.data.stock));
+      allow update: if !maintenance() && signedIn() && validProductUpdate();
       allow delete: if (!maintenance() || resetDelete()) && (admin());
     }
     match /deletedProducts/{id} {
@@ -266,10 +308,13 @@ service cloud.firestore {
         ((admin() || (active() && resource.data.usuarioId == request.auth.uid))
           && resource.data.estado == 'Abierta'
           && request.resource.data.estado == 'Cerrada'
+          && positiveNumber(request.resource.data.totalDescuentos)
+          && request.resource.data.get('efectivoReal', null) == null
+          && request.resource.data.get('diferencia', null) == null
           && request.resource.data.usuarioId == resource.data.usuarioId
           && request.resource.data.cajaId == resource.data.cajaId
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'estado','fechaCierre','horaCierre','duracionMinutos','totalVentas','cantidadVentas','totalGastos',
+            'estado','fechaCierre','horaCierre','duracionMinutos','totalVentas','cantidadVentas','totalGastos','totalDescuentos',
             'efectivoVentas','yapeVentas','plinVentas','tarjetaVentas','ingresosEfectivo','retirosEfectivo','gastosEfectivo',
             'efectivoEsperado','efectivoReal','diferencia','empleadoIds','empleadoNombres','closedAt'
           ]))
@@ -279,7 +324,7 @@ service cloud.firestore {
           && request.resource.data.estado == 'Cerrada'
           && request.resource.data.usuarioId == resource.data.usuarioId
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'totalVentas','cantidadVentas','totalGastos','efectivoVentas','yapeVentas','plinVentas','tarjetaVentas','gastosEfectivo','efectivoEsperado','diferencia',
+            'totalVentas','cantidadVentas','totalGastos','totalDescuentos','efectivoVentas','yapeVentas','plinVentas','tarjetaVentas','gastosEfectivo','efectivoEsperado','diferencia',
             'ajustePorAnulacion','ultimaAnulacionId','ultimaAnulacionFecha','ultimaAnulacionHora','ajustePorGasto','ultimoGastoAjustadoId'
           ]))
       ));
@@ -288,7 +333,7 @@ service cloud.firestore {
 
     match /sales/{id} {
       allow read: if admin() || (active() && resource.data.empleadoId == request.auth.uid);
-      allow create: if (!maintenance() || restorationWrite()) && (active()
+      allow create: if (!maintenance() || restorationWrite()) && ((signedIn()
         && request.resource.data.keys().hasOnly(['fecha','hora','numero','empleadoId','empleadoNombre','cajaId','jornadaId','items','subtotal','descuentoTipo','descuentoValor','descuentoMonto','descuentoProductoMonto','descuentoManualMonto','descuentoManualTipo','descuentoManualValor','promoAutorizacionIndice','total','costoTotal','metodoPago','pagos','estado','createdAt'])
         && request.resource.data.empleadoId == request.auth.uid
         && request.resource.data.numero is string
@@ -300,14 +345,6 @@ service cloud.firestore {
         && request.resource.data.cajaId is string
         && request.resource.data.jornadaId is string
         && request.resource.data.cajaId == request.resource.data.jornadaId
-        && exists(cashPath(request.resource.data.cajaId))
-        && get(cashPath(request.resource.data.cajaId)).data.usuarioId == request.auth.uid
-        && get(cashPath(request.resource.data.cajaId)).data.estado == 'Abierta'
-        && exists(journeyPath(request.resource.data.jornadaId))
-        && get(journeyPath(request.resource.data.jornadaId)).data.usuarioId == request.auth.uid
-        && get(journeyPath(request.resource.data.jornadaId)).data.estado == 'Abierta'
-        && exists(lockPath(request.auth.uid))
-        && get(lockPath(request.auth.uid)).data.cajaId == request.resource.data.cajaId
         && request.resource.data.estado == 'Completada'
         && validSalePayments(request.resource.data)
         && strictPositive(request.resource.data.total)
@@ -319,37 +356,21 @@ service cloud.firestore {
         && request.resource.data.descuentoMonto < request.resource.data.subtotal
         && request.resource.data.total + request.resource.data.descuentoMonto >= request.resource.data.subtotal - 0.011
         && request.resource.data.total + request.resource.data.descuentoMonto <= request.resource.data.subtotal + 0.011
-        && ((request.resource.data.descuentoMonto == 0 && request.resource.data.total == request.resource.data.subtotal)
-          || ((admin() || employeeDiscountsEnabled()) && approvedPromotionIndex(request.resource.data)))
         && positiveNumber(request.resource.data.costoTotal)
         && request.resource.data.items is list
         && request.resource.data.items.size() > 0
         && request.resource.data.items.size() <= 100
-        && request.resource.data.createdAt is timestamp || (restorationGrant() && request.resource.data is map && request.resource.data.keys().size() > 0));
+        && request.resource.data.createdAt is timestamp
+        && validSaleContext(request.resource.data)) || (restorationGrant() && request.resource.data is map && request.resource.data.keys().size() > 0));
       allow update: if (!maintenance() || restorationWrite()) && (admin());
       allow delete: if (!maintenance() || resetDelete()) && (admin());
     }
 
     match /movements/{id} {
       allow read: if admin();
-      allow create: if (!maintenance() || restorationWrite()) && (admin() || (active()
-        && request.resource.data.usuarioId == request.auth.uid
-        && request.resource.data.tipo == 'Venta'
-        && validDate(request.resource.data.fecha)
-        && validTime(request.resource.data.hora)
-        && request.resource.data.jornadaId is string
-        && request.resource.data.cajaId == request.resource.data.jornadaId
-        && get(journeyPath(request.resource.data.jornadaId)).data.usuarioId == request.auth.uid
-        && get(journeyPath(request.resource.data.jornadaId)).data.estado == 'Abierta'
-        && shortText(request.resource.data.productoId, 120)
-        && request.resource.data.productoId.size() > 0
-        && shortText(request.resource.data.productoNombre, 160)
-        && positiveInt(request.resource.data.cantidad)
-        && nonNegativeInt(request.resource.data.stockAnterior)
-        && nonNegativeInt(request.resource.data.stockNuevo)
-        && request.resource.data.stockNuevo < request.resource.data.stockAnterior
-        && request.resource.data.stockAnterior - request.resource.data.stockNuevo == request.resource.data.cantidad
-        && shortText(request.resource.data.motivo, 300)) || (restorationGrant() && request.resource.data is map && request.resource.data.keys().size() > 0));
+      allow create: if (!maintenance() || restorationWrite()) &&
+        ((signedIn() && validMovementWrite(request.resource.data)) ||
+          (restorationGrant() && request.resource.data is map && request.resource.data.keys().size() > 0));
       allow update: if (!maintenance() || restorationWrite()) && (false);
       allow delete: if (!maintenance() || resetDelete()) && (admin());
     }
@@ -382,26 +403,13 @@ service cloud.firestore {
     }
 
     // Ingresos/retiros físicos durante una jornada. No son ventas.
+    // V56: movimientos de efectivo anteriores se conservan para auditoría y respaldo.
+    // Ya no se admiten nuevos ingresos/retiros manuales.
     match /cashMovements/{id} {
       allow read: if admin() || (active() && resource.data.usuarioId == request.auth.uid);
-      allow create: if (!maintenance() || restorationWrite()) && (active()
-        && request.resource.data.usuarioId == request.auth.uid
-        && request.resource.data.tipo in ['Ingreso','Retiro']
-        && strictPositive(request.resource.data.monto)
-        && shortText(request.resource.data.concepto, 160)
-        && request.resource.data.concepto.size() > 0
-        && validDate(request.resource.data.fecha)
-        && validTime(request.resource.data.hora)
-        && request.resource.data.jornadaId is string
-        && request.resource.data.cajaId == request.resource.data.jornadaId
-        && exists(journeyPath(request.resource.data.jornadaId))
-        && get(journeyPath(request.resource.data.jornadaId)).data.usuarioId == request.auth.uid
-        && get(journeyPath(request.resource.data.jornadaId)).data.estado == 'Abierta'
-        && exists(cashPath(request.resource.data.cajaId))
-        && get(cashPath(request.resource.data.cajaId)).data.estado == 'Abierta'
-        && request.resource.data.createdAt is timestamp || (restorationGrant() && request.resource.data is map && request.resource.data.keys().size() > 0));
-      allow update: if (!maintenance() || restorationWrite()) && (false);
-      allow delete: if (!maintenance() || resetDelete()) && (admin());
+      allow create: if restorationWrite() && restorationGrant() && request.resource.data is map && request.resource.data.keys().size() > 0;
+      allow update: if false;
+      allow delete: if (!maintenance() || resetDelete()) && admin();
     }
 
     match /cashLocks/{uid} {
@@ -462,8 +470,12 @@ service cloud.firestore {
           && request.resource.data.usuarioId == resource.data.usuarioId
           && resource.data.estado == 'Abierta'
           && request.resource.data.estado == 'Cerrada'
+          && positiveNumber(request.resource.data.totalDescuentos)
+          && positiveNumber(request.resource.data.totalGastos)
+          && request.resource.data.get('real', null) == null
+          && request.resource.data.get('diferencia', null) == null
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'estado','fechaCierre','horaCierre','totalVentasDia','cantidadVentasDia','efectivoVentas','yapeVentas','plinVentas','tarjetaVentas',
+            'estado','fechaCierre','horaCierre','totalVentasDia','cantidadVentasDia','totalGastos','totalDescuentos','efectivoVentas','yapeVentas','plinVentas','tarjetaVentas',
             'ingresosEfectivo','retirosEfectivo','gastosEfectivo','esperado','real','diferencia','closedAt'
           ]))
         ||
@@ -472,7 +484,7 @@ service cloud.firestore {
           && request.resource.data.estado == 'Cerrada'
           && request.resource.data.usuarioId == resource.data.usuarioId
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-            'totalVentasDia','cantidadVentasDia','efectivoVentas','yapeVentas','plinVentas','tarjetaVentas','gastosEfectivo','esperado','diferencia',
+            'totalVentasDia','cantidadVentasDia','totalGastos','totalDescuentos','efectivoVentas','yapeVentas','plinVentas','tarjetaVentas','gastosEfectivo','esperado','diferencia',
             'ajustePorAnulacion','ultimaAnulacionId','ultimaAnulacionFecha','ultimaAnulacionHora','ajustePorGasto','ultimoGastoAjustadoId'
           ]))
       ));

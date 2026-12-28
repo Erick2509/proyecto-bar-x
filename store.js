@@ -108,6 +108,21 @@ const Store = (() => {
     (sales||[]).forEach(s=>getSalePayments(s).forEach(p=>{out[p.metodo]=+(out[p.metodo]+Number(p.monto||0)).toFixed(2)}));
     return out;
   }
+  // V56: resumen único. Fondo inicial y gastos no forman parte de las ventas.
+  const money=n=>Number.isFinite(Number(n))?Math.round(Number(n)*100)/100:0;
+  function journeyFinancialSummary(j,sales=[],expenses=[]){
+    const valid=sales.filter(v=>v.estado!=='Anulada');
+    const calc=paymentTotals(valid),closed=j?.estado==='Cerrada';
+    const saved=(field,fallback)=>closed&&j[field]!=null&&Number.isFinite(Number(j[field]))?money(j[field]):money(fallback);
+    const pay={Efectivo:saved('efectivoVentas',calc.Efectivo),Yape:saved('yapeVentas',calc.Yape),Plin:saved('plinVentas',calc.Plin),Tarjeta:saved('tarjetaVentas',calc.Tarjeta)};
+    const initial=money(j?.montoInicial||0);
+    const totalDiscounts=saved('totalDescuentos',valid.reduce((a,v)=>a+Math.max(0,money(v.descuentoMonto||0)),0));
+    const totalExpenses=saved('totalGastos',expenses.filter(e=>e.estado!=='Anulado'&&e.estado!=='Anulada').reduce((a,e)=>a+money(e.monto||0),0));
+    return {initial,pay,totalDiscounts,totalExpenses,totalCash:money(initial+pay.Efectivo),totalSales:money(Object.values(pay).reduce((a,b)=>a+b,0))};
+  }
+  function hasSavedJourneySummary(j){
+    return j?.estado==='Cerrada'&&['montoInicial','efectivoVentas','yapeVentas','plinVentas','tarjetaVentas','totalDescuentos','totalGastos'].every(k=>j[k]!=null&&Number.isFinite(Number(j[k])));
+  }
   function salePaymentLabel(sale){
     const pagos=getSalePayments(sale);
     if(!pagos.length)return String(sale?.metodoPago||'—');
@@ -223,7 +238,7 @@ const Store = (() => {
       if(!refs.discountPolicy)watchDiscountPolicy();
       publishDiscountPolicy(true,policyEnabled(snap));
       return{ok:true,enabled:state.discountPolicy.enabled};
-    }catch(e){if(generation===fetchGeneration&&state.currentUser?.id===uid)publishDiscountPolicy(false);return{ok:false,error:'No se pudo verificar el permiso global. Revisa la conexión y las reglas V55.'};}
+    }catch(e){if(generation===fetchGeneration&&state.currentUser?.id===uid)publishDiscountPolicy(false);return{ok:false,error:'No se pudo verificar el permiso global. Revisa la conexión y las reglas V57.'};}
   }
   async function setEmployeeDiscounts(enabled){
     if(!requireAdminStore())return{ok:false,error:'Solo el administrador puede cambiar este permiso'};
@@ -238,7 +253,7 @@ const Store = (() => {
       });
       if(generation===fetchGeneration&&state.currentUser?.id===u.id)publishDiscountPolicy(true,enabled);
       return{ok:true,enabled};
-    }catch(e){return{ok:false,error:e?.code==='permission-denied'?'Firebase rechazó el cambio. Revisa las reglas V55 y el modo mantenimiento.':'No se pudo confirmar el cambio: '+(e?.message||'verifica la conexión')};}
+    }catch(e){return{ok:false,error:e?.code==='permission-denied'?'Firebase rechazó el cambio. Revisa las reglas V57 y el modo mantenimiento.':'No se pudo confirmar el cambio: '+(e?.message||'verifica la conexión')};}
   }
 
   let coreLoadPromise=null,coreLoadUid=null;
@@ -384,7 +399,7 @@ const Store = (() => {
       efectivoEsperado:c.esperado==null?null:Number(c.esperado||0),
       efectivoReal:c.real==null?null:Number(c.real||0),
       diferencia:c.diferencia==null?null:Number(c.diferencia||0),
-      totalGastos:0,ingresosEfectivo:Number(c.ingresosEfectivo||0),retirosEfectivo:Number(c.retirosEfectivo||0),gastosEfectivo:Number(c.gastosEfectivo||0),
+      totalGastos:c.totalGastos==null?null:Number(c.totalGastos),totalDescuentos:c.totalDescuentos==null?null:Number(c.totalDescuentos),ingresosEfectivo:Number(c.ingresosEfectivo||0),retirosEfectivo:Number(c.retirosEfectivo||0),gastosEfectivo:Number(c.gastosEfectivo||0),
       duracionMinutos:null,
       legacy:true
     }));
@@ -420,21 +435,32 @@ const Store = (() => {
     if(u.role!=='admin')q=q.where('usuarioId','==',u.id);
     return fetchInto('cashMovements',q,{cacheKey:key,ttl:force?0:300000,serverOnly:force,predicate:x=>(x.jornadaId===jornadaId||x.cajaId===jornadaId)&&(u.role==='admin'||x.usuarioId===u.id)});
   }
-  async function loadJourneyDetail(jornadaId,{force=false}={}){
-    jornadaId=String(jornadaId||'').trim();const u=state.currentUser;
+  async function loadJourneyDetail(jornadaId,{force=true}={}){
+    jornadaId=String(jornadaId||'').trim();const u=state.currentUser,gen=fetchGeneration;
     if(!u||!jornadaId)return{ok:false,error:'Jornada inválida'};
+    let j=state.jornadas.find(x=>x.id===jornadaId),verified=true;
+    if(!j||u.role!=='admin'&&j.usuarioId!==u.id)return{ok:false,error:'Jornada no disponible'};
+    // Una jornada nueva cerrada necesita solo una lectura de su resumen guardado.
+    try{
+      const snap=await db.collection('jornadas').doc(jornadaId).get({source:'server'});
+      if(gen!==fetchGeneration)return{ok:false,error:'La sesión cambió'};
+      if(snap.exists&&!snap.metadata?.fromCache&&!snap.metadata?.hasPendingWrites){
+        j={...snap.data(),id:jornadaId};mergeState('jornadas',[j]);
+        if(hasSavedJourneySummary(j))return{ok:true};
+      }else if(!j.legacy)verified=false;
+    }catch(e){verified=false;}
+    if(gen!==fetchGeneration)return{ok:false,error:'La sesión cambió'};
+    // Consultar el detalle real de ventas y gastos de jornadas abiertas o antiguas.
     const tasks=[];
     if(u.role==='admin'){
       const key='journeySalesAdmin:'+jornadaId;if(force)delete loadedAt[key];
-      tasks.push(fetchInto('sales',db.collection('sales').where('cajaId','==',jornadaId),{cacheKey:key,ttl:force?0:180000}));
-      tasks.push(loadExpensesForJourney(jornadaId,{force}));
-    }else{
-      tasks.push(loadSalesForCash(jornadaId,{force}));
-    }
-    tasks.push(loadCashMovementsForJourney(jornadaId,{force}));
+      tasks.push(fetchInto('sales',db.collection('sales').where('cajaId','==',jornadaId),{cacheKey:key,ttl:force?0:180000,serverOnly:force,predicate:x=>x.cajaId===jornadaId||x.jornadaId===jornadaId}));
+    }else tasks.push(loadSalesForCash(jornadaId,{force}));
+    tasks.push(loadExpensesForJourney(jornadaId,{force}));
     const results=await Promise.all(tasks);
+    if(gen!==fetchGeneration)return{ok:false,error:'La sesión cambió'};
     const bad=results.find(r=>r&&!r.ok);
-    return bad||{ok:true};
+    return bad||{ok:verified,error:verified?undefined:'No se confirmó el resumen guardado'};
   }
   async function preparePage(page,{warm=false}={}){
     const u=state.currentUser,gen=fetchGeneration;if(!u)return{ok:false,error:'Sesión no válida'};
@@ -454,7 +480,7 @@ const Store = (() => {
       if(page==='caja'&&!getOpenJourney(u.id)){
         tasks.push(ensureJourneyForOpenCash(open).then(j=>j?{ok:true}:{ok:false,error:'No se pudo validar la jornada'}));
       }
-      tasks.push(loadSalesForCash(open.id),loadCashMovementsForJourney(open.id),loadExpensesForJourney(open.id));
+      tasks.push(loadSalesForCash(open.id),loadExpensesForJourney(open.id));
       if(page==='jornadas'&&u.role==='admin')tasks.push(loadMovementsForJourney(open.id));
     }
     const results=await Promise.all(tasks);
@@ -967,7 +993,13 @@ const Store = (() => {
       delete loadedAt[`cashSales:${caja.id}`];delete loadedAt[`journeySalesAdmin:${jornada.id}`];
       state.cart=[];await safeAudit('VENTA',`${saleRef.id} · ${savedPayments.map(p=>`${p.metodo} S/${p.monto.toFixed(2)}`).join(' + ')}`);
       return{ok:true,sale:{id:saleRef.id,numero:`V-${saleRef.id.slice(0,6).toUpperCase()}`,metodoPago:savedMethod,pagos:savedPayments,subtotal:savedQuote?.subtotal,descuentoMonto:savedQuote?.discount,descuentoProductoMonto:savedQuote?.autoDiscount,total:savedQuote?.total}};
-    }catch(e){return{ok:false,error:e.message||'No se pudo registrar la venta'}}
+    }catch(e){
+      console.warn('Venta no registrada:',e?.code||e?.message);
+      if(e?.code==='permission-denied'||e?.code==='firestore/permission-denied'||/missing or insufficient permissions/i.test(String(e?.message||''))){
+        return{ok:false,error:Number(discountInput.autoDiscount||savedQuote?.autoDiscount||0)>0?'Firebase no autorizó esta promoción. Verifica con el administrador que el descuento esté activo y las reglas V57 estén publicadas. La venta no se registró.':'Firebase no autorizó la venta. Revisa que tu jornada esté abierta y que las reglas V57 estén publicadas. No se registró el cobro.'};
+      }
+      return{ok:false,error:e.message||'No se pudo registrar la venta'};
+    }
   }
   async function cancelSale(id,motivo='Sin motivo'){
     motivo=String(motivo||'').trim(); if(!motivo)return{ok:false,error:'Debes indicar el motivo de anulación'};
@@ -1030,6 +1062,7 @@ const Store = (() => {
             ultimaAnulacionFecha:t.fecha,
             ultimaAnulacionHora:t.hora
           };
+          if(c.totalDescuentos!=null)patch.totalDescuentos=money(Math.max(0,Number(c.totalDescuentos)-money(sale.descuentoMonto||0)));
           const fields={Efectivo:'efectivoVentas',Yape:'yapeVentas',Plin:'plinVentas',Tarjeta:'tarjetaVentas'};
           Object.entries(fields).forEach(([metodo,field])=>{
             const amount=Number(pagoPorMetodo[metodo]||0);
@@ -1037,7 +1070,7 @@ const Store = (() => {
           });
           if(pagoPorMetodo.Efectivo>0){
             patch.esperado=+Math.max(0,Number(c.esperado||0)-pagoPorMetodo.Efectivo).toFixed(2);
-            patch.diferencia=+(Number(c.real||0)-patch.esperado).toFixed(2);
+            patch.diferencia=c.real==null?null:money(Number(c.real)-patch.esperado);
           }
           tx.update(cashRef,patch);
         }
@@ -1054,6 +1087,7 @@ const Store = (() => {
             ultimaAnulacionFecha:t.fecha,
             ultimaAnulacionHora:t.hora
           };
+          if(j.totalDescuentos!=null)jpatch.totalDescuentos=money(Math.max(0,Number(j.totalDescuentos)-money(sale.descuentoMonto||0)));
           const fields={Efectivo:'efectivoVentas',Yape:'yapeVentas',Plin:'plinVentas',Tarjeta:'tarjetaVentas'};
           Object.entries(fields).forEach(([metodo,field])=>{
             const amount=Number(pagoPorMetodo[metodo]||0);
@@ -1061,7 +1095,7 @@ const Store = (() => {
           });
           if(pagoPorMetodo.Efectivo>0){
             jpatch.efectivoEsperado=+Math.max(0,Number(j.efectivoEsperado||0)-pagoPorMetodo.Efectivo).toFixed(2);
-            jpatch.diferencia=+(Number(j.efectivoReal||0)-jpatch.efectivoEsperado).toFixed(2);
+            jpatch.diferencia=j.efectivoReal==null?null:money(Number(j.efectivoReal)-jpatch.efectivoEsperado);
           }
           tx.update(journeyRef,jpatch);
         }
@@ -1137,10 +1171,10 @@ const Store = (() => {
             const j=jSnap.data(),oldCash=String(old.metodoPago||'Otro')==='Efectivo'?Number(old.monto||0):0,newCash=metodoPago==='Efectivo'?Number(patch.monto||0):0;
             const delta=Number(patch.monto||0)-Number(old.monto||0),deltaCash=newCash-oldCash;
             const expected=+(Number(j.efectivoEsperado||0)-deltaCash).toFixed(2);
-            tx.update(journeyRef,{totalGastos:+Math.max(0,Number(j.totalGastos||0)+delta).toFixed(2),gastosEfectivo:+Math.max(0,Number(j.gastosEfectivo||0)+deltaCash).toFixed(2),efectivoEsperado:expected,diferencia:+(Number(j.efectivoReal||0)-expected).toFixed(2),ajustePorGasto:true,ultimoGastoAjustadoId:id});
+            tx.update(journeyRef,{totalGastos:+Math.max(0,Number(j.totalGastos||0)+delta).toFixed(2),gastosEfectivo:+Math.max(0,Number(j.gastosEfectivo||0)+deltaCash).toFixed(2),efectivoEsperado:expected,diferencia:j.efectivoReal==null?null:money(Number(j.efectivoReal)-expected),ajustePorGasto:true,ultimoGastoAjustadoId:id});
             if(cSnap.exists&&cSnap.data().estado==='Cerrada'){
               const c=cSnap.data(),cExpected=+(Number(c.esperado||0)-deltaCash).toFixed(2);
-              tx.update(cashRef,{gastosEfectivo:+Math.max(0,Number(c.gastosEfectivo||0)+deltaCash).toFixed(2),esperado:cExpected,diferencia:+(Number(c.real||0)-cExpected).toFixed(2),ajustePorGasto:true,ultimoGastoAjustadoId:id});
+              tx.update(cashRef,{...(c.totalGastos!=null?{totalGastos:money(Math.max(0,Number(c.totalGastos)+delta))}:{}),gastosEfectivo:+Math.max(0,Number(c.gastosEfectivo||0)+deltaCash).toFixed(2),esperado:cExpected,diferencia:c.real==null?null:money(Number(c.real)-cExpected),ajustePorGasto:true,ultimoGastoAjustadoId:id});
             }
           }
         });
@@ -1172,10 +1206,10 @@ const Store = (() => {
           if(jSnap.exists&&jSnap.data().estado==='Cerrada'){
             const j=jSnap.data(),cashAmount=String(old.metodoPago||'Otro')==='Efectivo'?Number(old.monto||0):0;
             const expected=+(Number(j.efectivoEsperado||0)+cashAmount).toFixed(2);
-            tx.update(journeyRef,{totalGastos:+Math.max(0,Number(j.totalGastos||0)-Number(old.monto||0)).toFixed(2),gastosEfectivo:+Math.max(0,Number(j.gastosEfectivo||0)-cashAmount).toFixed(2),efectivoEsperado:expected,diferencia:+(Number(j.efectivoReal||0)-expected).toFixed(2),ajustePorGasto:true,ultimoGastoAjustadoId:id});
+            tx.update(journeyRef,{totalGastos:+Math.max(0,Number(j.totalGastos||0)-Number(old.monto||0)).toFixed(2),gastosEfectivo:+Math.max(0,Number(j.gastosEfectivo||0)-cashAmount).toFixed(2),efectivoEsperado:expected,diferencia:j.efectivoReal==null?null:money(Number(j.efectivoReal)-expected),ajustePorGasto:true,ultimoGastoAjustadoId:id});
             if(cSnap.exists&&cSnap.data().estado==='Cerrada'){
               const c=cSnap.data(),cExpected=+(Number(c.esperado||0)+cashAmount).toFixed(2);
-              tx.update(cashRef,{gastosEfectivo:+Math.max(0,Number(c.gastosEfectivo||0)-cashAmount).toFixed(2),esperado:cExpected,diferencia:+(Number(c.real||0)-cExpected).toFixed(2),ajustePorGasto:true,ultimoGastoAjustadoId:id});
+              tx.update(cashRef,{...(c.totalGastos!=null?{totalGastos:money(Math.max(0,Number(c.totalGastos)-Number(old.monto||0)))}:{}),gastosEfectivo:+Math.max(0,Number(c.gastosEfectivo||0)-cashAmount).toFixed(2),esperado:cExpected,diferencia:c.real==null?null:money(Number(c.real)-cExpected),ajustePorGasto:true,ultimoGastoAjustadoId:id});
             }
           }
         });
@@ -1189,24 +1223,6 @@ const Store = (() => {
       await safeAudit('ELIMINAR_GASTO',`${id}: ${e.concepto||''} · S/${Number(e.monto||0).toFixed(2)}`);
       return{ok:true};
     }catch(err){return{ok:false,error:err.message||'No se pudo eliminar el gasto'}}
-  }
-
-  async function addCashMovement({tipo,monto,concepto}){
-    const u=state.currentUser;if(!u||!isActive(u))return{ok:false,error:'Sesión no válida'};
-    tipo=String(tipo||'').trim();monto=Number(monto);concepto=String(concepto||'').trim();
-    if(!['Ingreso','Retiro'].includes(tipo))return{ok:false,error:'Tipo de movimiento de caja inválido'};
-    if(!Number.isFinite(monto)||monto<=0)return{ok:false,error:'Ingresa un monto mayor a S/ 0.00'};
-    if(!concepto)return{ok:false,error:'Indica el motivo del movimiento'};
-    const caja=getOpenCash(u.id),jornada=getOpenJourney(u.id);
-    if(!caja||!jornada)return{ok:false,error:'Debes tener una jornada abierta'};
-    const t=limaParts();
-    const payload={...t,jornadaId:jornada.id,cajaId:caja.id,tipo,monto:+monto.toFixed(2),concepto,usuarioId:u.id,usuarioNombre:`${u.nombres||''} ${u.apellidos||''}`.trim(),createdAt:firebase.firestore.FieldValue.serverTimestamp()};
-    try{
-      const ref=await db.collection('cashMovements').add(payload);trackUsage('writes',1);
-      state.cashMovements.push({id:ref.id,...payload});delete loadedAt['cashMovementsJourney:'+jornada.id];
-      await safeAudit(tipo==='Ingreso'?'INGRESO_CAJA':'RETIRO_CAJA',`${concepto} · S/${monto.toFixed(2)} · ${jornada.numero||journeyNumber(jornada.id)}`);
-      return{ok:true,id:ref.id};
-    }catch(e){return{ok:false,error:e?.code==='permission-denied'?'Firestore no permitió registrar el movimiento de caja. Publica las reglas v35.':(e.message||'No se pudo registrar el movimiento de caja')}}
   }
 
   function today(){return limaParts().fecha} function salesToday(){return state.sales.filter(s=>s.fecha===today()&&s.estado!=='Anulada')} function expensesToday(){return state.expenses.filter(e=>e.fecha===today())} function totalSales(fn){return (fn?state.sales.filter(fn):state.sales).filter(s=>s.estado!=='Anulada').reduce((a,b)=>a+Number(b.total||0),0)} function totalExpenses(fn){return(fn?state.expenses.filter(fn):state.expenses).reduce((a,b)=>a+Number(b.monto||0),0)}
@@ -1244,9 +1260,34 @@ const Store = (() => {
     }
   }
 
-  async function closeCash(real,onProgress=()=>{},expectedJourneyId=null){
-    real=Number(real);
-    if(!Number.isFinite(real)||real<0||real>1e9)return{ok:false,error:'Efectivo real inválido'};
+  // V57: mostrar solo ventas verificadas antes de permitir el cierre.
+  function closePreviewSignature(summary, count){
+    return JSON.stringify([summary.pay.Efectivo,summary.pay.Yape,summary.pay.Plin,summary.pay.Tarjeta,summary.totalSales,count].map(Number));
+  }
+  async function previewJourneyClose(expectedJourneyId){
+    const u=state.currentUser,gen=fetchGeneration;
+    const c=getOpenCash(u?.id),j=getOpenJourney(u?.id);
+    if(!u||!isActive(u)||!c||!j||j.id!==expectedJourneyId||c.id!==j.id)return{ok:false,error:'La jornada activa cambió. Vuelve a Jornada y Caja.'};
+    try{
+      const [cashSnap,journeySnap,salesResult]=await Promise.all([
+        db.collection('cashSessions').doc(c.id).get({source:'server'}),
+        db.collection('jornadas').doc(j.id).get({source:'server'}),
+        loadSalesForCash(c.id,{force:true})
+      ]);
+      if(gen!==fetchGeneration||state.currentUser?.id!==u.id)return{ok:false,error:'La sesión cambió'};
+      if(!cashSnap.exists||!journeySnap.exists||cashSnap.metadata?.fromCache||journeySnap.metadata?.fromCache||cashSnap.metadata?.hasPendingWrites||journeySnap.metadata?.hasPendingWrites)return{ok:false,error:'No se ha confirmado la jornada activa en Firebase.'};
+      const remoteCash=cashSnap.data(),remoteJourney=journeySnap.data();
+      if(remoteCash.estado!=='Abierta'||remoteJourney.estado!=='Abierta'||remoteCash.usuarioId!==u.id||remoteJourney.usuarioId!==u.id||remoteJourney.cajaId!==c.id)return{ok:false,error:'La jornada ya no está abierta o no pertenece a tu sesión.'};
+      if(!salesResult.ok)return{ok:false,error:'No se pudieron confirmar las ventas. Revisa tu conexión y reintenta.'};
+      const sales=state.sales.filter(s=>s.empleadoId===u.id&&s.cajaId===c.id&&s.estado!=='Anulada');
+      const summary=journeyFinancialSummary({...remoteJourney,montoInicial:remoteCash.montoInicial,estado:'Abierta'},sales,[]);
+      return{ok:true,summary,signature:closePreviewSignature(summary,sales.length)};
+    }catch(e){return{ok:false,error:'No se pudo comprobar el resumen de ventas en Firebase. Revisa la conexión y vuelve a intentar.'};}
+  }
+
+  async function closeCash(onProgress=()=>{},expectedJourneyId=null,expectedPreview=null){
+    if(typeof onProgress!=='function')return{ok:false,error:'Actualiza el sistema para finalizar la jornada'};
+    if(typeof expectedPreview!=='string'||!expectedPreview)return{ok:false,error:'Primero revisa el resumen de ventas antes de cerrar.',requiresPreview:true};
     const u=state.currentUser,c=getOpenCash(u?.id);
     if(!c)return{ok:false,error:'No hay una jornada abierta'};
     if(expectedJourneyId&&(c.jornadaId||c.id)!==expectedJourneyId)return{ok:false,error:'La jornada activa cambió. Vuelve a la pantalla de caja y verifica el cierre.'};
@@ -1266,32 +1307,33 @@ const Store = (() => {
       if(!loadedExpenses.ok)throw Error('Cierre bloqueado: no se pudieron verificar todos los gastos: '+(loadedExpenses.error||''));
       if(!loadedCashMovements.ok)throw Error('Cierre bloqueado: no se pudieron verificar todos los movimientos de caja: '+(loadedCashMovements.error||''));
       const ventas=state.sales.filter(s=>s.empleadoId===u.id&&s.cajaId===c.id&&s.estado!=='Anulada');
-      const gastos=state.expenses.filter(e=>(e.jornadaId===jornada.id||e.cajaId===c.id));
+      const gastos=state.expenses.filter(e=>(e.jornadaId===jornada.id||e.cajaId===c.id)&&e.estado!=='Anulado'&&e.estado!=='Anulada');
       const movCaja=state.cashMovements.filter(m=>m.jornadaId===jornada.id||m.cajaId===c.id);
-      const pay=paymentTotals(ventas);
+      const summary=journeyFinancialSummary({...jornada,montoInicial:c.montoInicial,estado:'Abierta'},ventas,gastos);
+      const signature=closePreviewSignature(summary,ventas.length);
+      if(signature!==expectedPreview)return{ok:false,requiresReview:true,summary,signature,error:'Las ventas cambiaron desde la revisión. Comprueba los importes actualizados y confirma nuevamente.'};
+      const {pay,totalSales:totalVentas,totalExpenses:totalGastos,totalDiscounts:totalDescuentos}=summary;
       const efectivo=pay.Efectivo,yape=pay.Yape,plin=pay.Plin,tarjeta=pay.Tarjeta;
-      const totalVentas=+(efectivo+yape+plin+tarjeta).toFixed(2);
-      const totalGastos=+gastos.reduce((a,e)=>a+Number(e.monto||0),0).toFixed(2);
       const gastosEfectivo=+gastos.filter(e=>String(e.metodoPago||'Otro')==='Efectivo').reduce((a,e)=>a+Number(e.monto||0),0).toFixed(2);
       const ingresosEfectivo=+movCaja.filter(m=>m.tipo==='Ingreso').reduce((a,m)=>a+Number(m.monto||0),0).toFixed(2);
       const retirosEfectivo=+movCaja.filter(m=>m.tipo==='Retiro').reduce((a,m)=>a+Number(m.monto||0),0).toFixed(2);
       const esperado=+(Number(c.montoInicial||0)+efectivo+ingresosEfectivo-retirosEfectivo-gastosEfectivo).toFixed(2);
-      const dif=+(real-esperado).toFixed(2),t=limaParts();
+      const t=limaParts();
       const duracionMinutos=journeyDurationMinutes(jornada,t);
       const ref=db.collection('cashSessions').doc(c.id), journeyRef=db.collection('jornadas').doc(jornada.id), lockRef=db.collection('cashLocks').doc(u.id);
       const closeSummary={
-        estado:'Cerrada',fechaCierre:t.fecha,horaCierre:t.hora,totalVentasDia:totalVentas,cantidadVentasDia:ventas.length,
+        estado:'Cerrada',fechaCierre:t.fecha,horaCierre:t.hora,totalVentasDia:totalVentas,cantidadVentasDia:ventas.length,totalDescuentos,totalGastos,
         efectivoVentas:+efectivo.toFixed(2),yapeVentas:+yape.toFixed(2),plinVentas:+plin.toFixed(2),tarjetaVentas:+tarjeta.toFixed(2),
-        ingresosEfectivo,retirosEfectivo,gastosEfectivo,esperado:+esperado.toFixed(2),real:+real.toFixed(2),diferencia:+dif.toFixed(2),closedAt:firebase.firestore.FieldValue.serverTimestamp()
+        ingresosEfectivo,retirosEfectivo,gastosEfectivo,esperado:+esperado.toFixed(2),real:null,diferencia:null,closedAt:firebase.firestore.FieldValue.serverTimestamp()
       };
       const employeeMap=new Map();
       ventas.forEach(v=>{if(v.empleadoId)employeeMap.set(v.empleadoId,v.empleadoNombre||`${u.nombres||''} ${u.apellidos||''}`.trim())});
       if(!employeeMap.size)employeeMap.set(u.id,`${u.nombres||''} ${u.apellidos||''}`.trim());
       const journeySummary={
         estado:'Cerrada',fechaCierre:t.fecha,horaCierre:t.hora,duracionMinutos,
-        totalVentas,cantidadVentas:ventas.length,totalGastos,
+        totalVentas,cantidadVentas:ventas.length,totalGastos,totalDescuentos,
         efectivoVentas:+efectivo.toFixed(2),yapeVentas:+yape.toFixed(2),plinVentas:+plin.toFixed(2),tarjetaVentas:+tarjeta.toFixed(2),
-        ingresosEfectivo,retirosEfectivo,gastosEfectivo,efectivoEsperado:+esperado.toFixed(2),efectivoReal:+real.toFixed(2),diferencia:+dif.toFixed(2),
+        ingresosEfectivo,retirosEfectivo,gastosEfectivo,efectivoEsperado:+esperado.toFixed(2),efectivoReal:null,diferencia:null,
         empleadoIds:[...employeeMap.keys()],empleadoNombres:[...employeeMap.values()],
         closedAt:firebase.firestore.FieldValue.serverTimestamp()
       };
@@ -1308,9 +1350,9 @@ const Store = (() => {
       const local=state.cashSessions.find(x=>x.id===c.id);if(local)Object.assign(local,closeSummary,{closedAt:new Date()});
       const localJ=state.jornadas.find(x=>x.id===jornada.id);if(localJ)Object.assign(localJ,journeySummary,{closedAt:new Date()});
       validatedCashId=null;
-      void safeAudit('CERRAR_JORNADA',`${jornada.numero||journeyNumber(jornada.id)} · Ventas S/${totalVentas.toFixed(2)} · Gastos S/${totalGastos.toFixed(2)} · Diferencia S/${dif.toFixed(2)}`);
-      return{ok:true,diferencia:dif,totalVentasDia:totalVentas,totalGastos,duracionMinutos,jornadaId:jornada.id,numero:jornada.numero||journeyNumber(jornada.id),esperado,real};
-    }catch(e){return{ok:false,error:e?.code==='permission-denied'?'Firebase no autorizó el cierre. Pide al administrador publicar las reglas V49.':(e.message||'No se pudo cerrar la jornada')}}
+      void safeAudit('CERRAR_JORNADA',`${jornada.numero||journeyNumber(jornada.id)} · Ventas S/${totalVentas.toFixed(2)} · Gastos S/${totalGastos.toFixed(2)} · Descuentos S/${totalDescuentos.toFixed(2)}`);
+      return{ok:true,summary,totalVentasDia:totalVentas,totalGastos,duracionMinutos,jornadaId:jornada.id,numero:jornada.numero||journeyNumber(jornada.id)};
+    }catch(e){return{ok:false,error:e?.code==='permission-denied'?'Firebase no autorizó el cierre. Pide al administrador publicar las reglas V57.':(e.message||'No se pudo cerrar la jornada')}}
   }
 
 
@@ -1413,7 +1455,7 @@ const Store = (() => {
     }catch(e){
       console.error('Reinicio del sistema:',e);
       resetRunning=false;
-      return {ok:false,started,verified,counts,completed,total,deleted,current,error:(e?.code==='permission-denied'?'Firebase rechazó la operación. Publica las reglas V49 y verifica que tu usuario sea administrador.':e.message||'No se pudo completar la operación.')};
+      return {ok:false,started,verified,counts,completed,total,deleted,current,error:(e?.code==='permission-denied'?'Firebase rechazó la operación. Publica las reglas V57 y verifica que tu usuario sea administrador.':e.message||'No se pudo completar la operación.')};
     }
     for(const key of ['categories','products','sales','movements','expenses','cashSessions','jornadas','cashMovements','audits','cart'])state[key]=[];
     state.users=[u];
@@ -1426,5 +1468,5 @@ const Store = (() => {
     return {ok:true,counts,deleted,employeeProfilesDeleted:counts.users||0};
   }
 
-  return {state,load,login,logout,canApplyDiscount,refreshDiscountPolicy,setEmployeeDiscounts:(...a)=>guarded('discount-policy',()=>setEmployeeDiscounts(...a)),setProductPromotionActive:(id,enabled)=>guarded('product-promo:'+id,()=>setProductPromotionActive(id,enabled)),getCategory,getProduct,getUser,stockStatus,lowStockProducts,addUser:(...a)=>guarded('addUser',()=>addUser(...a)),updateUser:(...a)=>guarded('updateUser:'+a[0],()=>updateUser(...a)),sendPasswordReset:(...a)=>guarded('resetPassword:'+a[0],()=>sendPasswordReset(...a)),deleteUser:(...a)=>guarded('deleteUser:'+a[0],()=>deleteUser(...a)),addCategory:(...a)=>guarded('addCategory',()=>addCategory(...a)),updateCategory:(...a)=>guarded('updateCategory:'+a[0],()=>updateCategory(...a)),deleteCategory:(...a)=>guarded('deleteCategory:'+a[0],()=>deleteCategory(...a)),addProduct:(...a)=>guarded('addProduct',()=>addProduct(...a)),updateProduct:(...a)=>guarded('updateProduct:'+a[0],()=>updateProduct(...a)),deleteProduct:(...a)=>guarded('deleteProduct:'+a[0],()=>deleteProduct(...a)),addMovement:(...a)=>guarded('movement:'+a[0]?.productoId,()=>addMovement(...a)),addToCart,updateCartQty,removeFromCart,clearCart,getCartTotal,getCartPricing,getSaleQuote,priceProductLine,productPromotion,normalizePromotion,confirmSale:(...a)=>guarded('sale',()=>confirmSale(...a)),cancelSale:(...a)=>guarded('cancelSale:'+a[0],()=>cancelSale(...a)),addExpense:(...a)=>guarded('expense',()=>addExpense(...a)),today,salesToday,expensesToday,totalSales,totalExpenses,openCash:(...a)=>guarded('openCash',()=>openCash(...a)),closeCash:(...a)=>guarded('closeCash',()=>closeCash(...a)),preparePage,refreshDailyContext,loadSalesForDate,loadSalesForRange,loadSalesForCash,loadExpensesForRange,loadMovementsForRange,loadJourneyHistory,loadExpensesForJourney,loadMovementsForJourney,loadCashMovementsForJourney,loadJourneyDetail,daysAgo,getSalePayments,paymentTotals,salePaymentLabel,getOpenJourney,getOpenCash,journeyDurationMinutes,journeyNumber,addCashMovement:(...a)=>guarded('cashMovement',()=>addCashMovement(...a)),updateExpense:(...a)=>guarded('updateExpense:'+a[0],()=>updateExpense(...a)),deleteExpense:(...a)=>guarded('deleteExpense:'+a[0],()=>deleteExpense(...a)),verifyResetPassword:(...a)=>guarded('verifyResetPassword',()=>verifyResetPassword(...a)),cancelResetAuthorization,resetSystem:(...a)=>guarded('resetSystem',()=>resetSystem(...a)),audit};
+  return {state,load,login,logout,journeyFinancialSummary,previewJourneyClose,canApplyDiscount,refreshDiscountPolicy,setEmployeeDiscounts:(...a)=>guarded('discount-policy',()=>setEmployeeDiscounts(...a)),setProductPromotionActive:(id,enabled)=>guarded('product-promo:'+id,()=>setProductPromotionActive(id,enabled)),getCategory,getProduct,getUser,stockStatus,lowStockProducts,addUser:(...a)=>guarded('addUser',()=>addUser(...a)),updateUser:(...a)=>guarded('updateUser:'+a[0],()=>updateUser(...a)),sendPasswordReset:(...a)=>guarded('resetPassword:'+a[0],()=>sendPasswordReset(...a)),deleteUser:(...a)=>guarded('deleteUser:'+a[0],()=>deleteUser(...a)),addCategory:(...a)=>guarded('addCategory',()=>addCategory(...a)),updateCategory:(...a)=>guarded('updateCategory:'+a[0],()=>updateCategory(...a)),deleteCategory:(...a)=>guarded('deleteCategory:'+a[0],()=>deleteCategory(...a)),addProduct:(...a)=>guarded('addProduct',()=>addProduct(...a)),updateProduct:(...a)=>guarded('updateProduct:'+a[0],()=>updateProduct(...a)),deleteProduct:(...a)=>guarded('deleteProduct:'+a[0],()=>deleteProduct(...a)),addMovement:(...a)=>guarded('movement:'+a[0]?.productoId,()=>addMovement(...a)),addToCart,updateCartQty,removeFromCart,clearCart,getCartTotal,getCartPricing,getSaleQuote,priceProductLine,productPromotion,normalizePromotion,confirmSale:(...a)=>guarded('sale',()=>confirmSale(...a)),cancelSale:(...a)=>guarded('cancelSale:'+a[0],()=>cancelSale(...a)),addExpense:(...a)=>guarded('expense',()=>addExpense(...a)),today,salesToday,expensesToday,totalSales,totalExpenses,openCash:(...a)=>guarded('openCash',()=>openCash(...a)),closeCash:(...a)=>guarded('closeCash',()=>closeCash(...a)),preparePage,refreshDailyContext,loadSalesForDate,loadSalesForRange,loadSalesForCash,loadExpensesForRange,loadMovementsForRange,loadJourneyHistory,loadExpensesForJourney,loadMovementsForJourney,loadCashMovementsForJourney,loadJourneyDetail,daysAgo,getSalePayments,paymentTotals,salePaymentLabel,getOpenJourney,getOpenCash,journeyDurationMinutes,journeyNumber,updateExpense:(...a)=>guarded('updateExpense:'+a[0],()=>updateExpense(...a)),deleteExpense:(...a)=>guarded('deleteExpense:'+a[0],()=>deleteExpense(...a)),verifyResetPassword:(...a)=>guarded('verifyResetPassword',()=>verifyResetPassword(...a)),cancelResetAuthorization,resetSystem:(...a)=>guarded('resetSystem',()=>resetSystem(...a)),audit};
 })();

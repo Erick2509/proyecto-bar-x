@@ -1540,3 +1540,41 @@ select option { background:#1c1a16; color:#f7f3ed; }
 .promo-form-switch input[type="checkbox"]:focus-visible{outline:2px solid var(--amber,#e4a548);outline-offset:3px}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 @media(prefers-reduced-motion:reduce){.promo-form-switch input[type="checkbox"]:before{transition:none}}
+
+
+/* V56: resumen compacto, idéntico en jornada, inicio y detalle. */
+.journey-summary-card { margin: 1rem 0 1.25rem; }
+.journey-summary-card h3 { margin: 0 0 .65rem; font-size: 1.1rem; }
+.journey-summary { display: grid; gap: 0; }
+.journey-summary-row { display: flex; align-items: center; justify-content: space-between; gap: .85rem; padding: .72rem .2rem; border-bottom: 1px solid var(--border); font-size: .95rem; }
+.journey-summary-row > span { color: var(--text-secondary); }
+.journey-summary-row > span small { display: block; font-size: .75rem; margin-top: .24rem; color: var(--text-muted); }
+.journey-summary-row > strong { flex-shrink: 0; font-variant-numeric: tabular-nums; color: var(--text-primary); white-space: nowrap; }
+.journey-summary-cash,.journey-summary-sales { border: 0; background: var(--bg-elevated); padding: .9rem .8rem; border-radius: var(--radius-sm); margin-top: .65rem; }
+.journey-summary-cash > span,.journey-summary-sales > span { font-weight: 600; color: var(--text-primary); }
+.journey-summary-sales > strong { color: var(--amber); font-size: 1.15rem; }
+.journey-close-action { margin-top: 1.25rem; }
+@media(max-width: 480px) { .journey-summary-row { font-size: .9rem; padding: .65rem .3rem; } .journey-summary-cash,.journey-summary-sales { padding: .75rem .65rem; } }
+
+/* V57 · Vista previa de cierre y formulario de producto adaptativo */
+.close-preview-summary{margin:1rem 0;padding:.45rem .85rem;background:var(--bg-elevated);border:1px solid var(--border);border-radius:12px}
+.close-preview-row{display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:.8rem .1rem;border-bottom:1px solid var(--border);font-variant-numeric:tabular-nums}
+.close-preview-row strong{white-space:nowrap}
+.close-preview-total{border-bottom:0;color:var(--success);font-size:1.08rem;font-weight:700}
+#close-preview-retry{margin-top:.65rem}
+#modal.modal-product-wide{width:min(100%,1040px);max-width:1040px;height:auto;max-height:calc(100vh - 2rem);max-height:calc(100dvh - 2rem);overflow:auto}
+.modal-product-wide .modal-header,.modal-product-wide .modal-footer{position:sticky;background:var(--bg-panel);z-index:2}
+.modal-product-wide .modal-header{top:0}
+.modal-product-wide .modal-footer{bottom:0}
+.product-form-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1rem;align-items:start}
+.product-form-panel{min-width:0;padding:1rem;border:1px solid var(--border);border-radius:12px;background:var(--bg-elevated)}
+.product-form-panel h3{font-size:1rem;font-weight:700;margin:0 0 1rem}
+.product-form-panel .form-group:last-child{margin-bottom:0}
+.product-form-panel input,.product-form-panel select,.product-form-panel textarea{min-width:0;max-width:100%}
+.product-form-grid #prod-form-error{grid-column:1/-1}
+@media(max-width:760px){
+  #modal.modal-product-wide{width:100%;max-width:100%;max-height:calc(100dvh - 1rem)}
+  .modal-product-wide .modal-body{padding:.75rem}
+  .product-form-grid{grid-template-columns:minmax(0,1fr);gap:.75rem}
+  .product-form-panel{padding:.9rem}
+}

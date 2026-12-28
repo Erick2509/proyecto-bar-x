@@ -60,8 +60,8 @@ function client(uid,role){
  cart(e,6);assert.equal(quote(e).total,9.6);assert.equal(quote(e).subtotal,12);assert.equal(quote(e).autoDiscount,2.4);
  cart(e,7);assert.equal(quote(e).total,11.2);
  cart(e,6);cart(e2,6);cart(a,6);
- assert.equal(quote(e2).total,9.6);assert.equal(e.getSaleQuote('amount',0.01).adminRequired,true);
- assert.equal(a.getSaleQuote('amount',0.01).adminRequired,true);
+ assert.equal(quote(e2).total,9.6);assert.equal(e.getSaleQuote('amount',0.01).valid,false);
+ assert.equal(a.getSaleQuote('amount',0.01).valid,false);
  const old=quote(e);
  await a.setEmployeeDiscounts(false);
  assert.equal(quote(e).total,12);assert.equal(quote(e2).total,12);assert.equal(quote(a).total,9.6);
@@ -73,11 +73,11 @@ function client(uid,role){
  r=await a.updateProduct(id,{...base,descuentoPorcentaje:'10',descuentoMinimo:'6'});assert.equal(r.ok,true,r.error);
  r=await e.confirmSale('Efectivo',stale);assert.equal(r.ok,false);assert.match(r.error,/precio o descuento cambió/);
  sync();cart(e,6);assert.equal(quote(e).total,10.8);
- const q=e.getSaleQuote('percent',10);assert.equal(q.autoDiscount,1.2);assert.equal(q.manualDiscount,1.08);assert.equal(q.total,9.72);assert.equal(q.adminRequired,false);
- transactionReads=[];r=await e.confirmSale([{metodo:'Efectivo',monto:4.72},{metodo:'Yape',monto:5}],q);assert.equal(r.ok,true,r.error);
+ const rejected=e.getSaleQuote('percent',10);assert.equal(rejected.valid,false);assert.equal((await e.confirmSale('Efectivo',rejected)).ok,false);const q=quote(e);assert.equal(q.autoDiscount,1.2);assert.equal(q.manualDiscount,0);assert.equal(q.total,10.8);
+ transactionReads=[];r=await e.confirmSale([{metodo:'Efectivo',monto:5.8},{metodo:'Yape',monto:5}],q);assert.equal(r.ok,true,r.error);
  assert(transactionReads.includes('system/discountPolicy'));
  const sales=[...data].filter(([k])=>k.startsWith('sales/')).map(([,v])=>v);
- const last=sales.at(-1);assert.equal(last.total,9.72);assert.equal(last.descuentoMonto,2.28);assert.equal(last.descuentoProductoMonto,1.2);assert.equal(last.descuentoManualMonto,1.08);assert.equal(last.items[0].subtotalNeto,10.8);assert.equal(last.items[0].descuentoMinimo,6);
+ const last=sales.at(-1);assert.equal(last.total,10.8);assert.equal(last.descuentoMonto,1.2);assert.equal(last.descuentoProductoMonto,1.2);assert.equal(last.descuentoManualMonto,0);assert.equal(last.items[0].subtotalNeto,10.8);assert.equal(last.items[0].descuentoMinimo,6);
  r=await a.updateProduct(id,{...base,descuentoPorcentaje:'15',descuentoMinimo:''});assert.equal(r.ok,true,r.error);sync();cart(e,1);assert.equal(quote(e).total,1.7);
  r=await a.updateProduct(id,{...base,descuentoPorcentaje:'',descuentoMinimo:''});assert.equal(r.ok,true,r.error);sync();assert.equal(quote(e).total,2);assert.equal(data.get(key).descuentoMinimo,1);
  assert.equal(last.items[0].descuentoPorcentaje,10,'El historial no cambia');
@@ -86,5 +86,5 @@ function client(uid,role){
  e.state.products.push({id:'other',precioVenta:3,descuentoPorcentaje:20,descuentoMinimo:6});e.state.cart=[{productoId:id,cantidad:5},{productoId:'other',cantidad:1}];
  assert.equal(quote(e).autoDiscount,0);assert.equal(quote(e).total,13);
  assert.match(rules,/validPromotionData\(request.resource.data\)/);assert.match(rules,/validDiscountBreakdown\(request.resource.data\)/);
- console.log('PASS V51: creación, edición, campos opcionales, cantidades, 2 empleados, revocación, cambios concurrentes, cálculo combinado, pago dividido, historial y carritos mixtos');
+ console.log('PASS V51: creación, edición, campos opcionales, cantidades, 2 empleados, revocación, cambios concurrentes, solo promoción, pago dividido, historial y carritos mixtos');
 })().catch(e=>{console.error(e);process.exitCode=1;});
